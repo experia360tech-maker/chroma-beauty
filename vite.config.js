@@ -5,7 +5,7 @@ export default defineConfig(({mode}) => {
   const env=loadEnv(mode,process.cwd(),'');
   return {
     plugins: [react()],
-    base: '/chroma-beauty/',
+    base: process.env.VERCEL ? '/' : '/chroma-beauty/',
     server: {
       proxy: {
         '/api': {
