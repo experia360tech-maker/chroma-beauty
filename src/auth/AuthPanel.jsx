@@ -75,7 +75,7 @@ export default function AuthPanel({ onDone, onDashboard, onVendorApply, initialM
     {fashionLayout&&audience==='customer'&&<div className="fashion-auth-tabs"><button className={mode==='signin'||mode==='reset'?'active':''} onClick={()=>changeMode('signin')}>Sign In</button><button className={mode==='signup'?'active':''} onClick={()=>changeMode('signup')}>Create Account</button></div>}
     {fashionLayout&&audience==='vendor'&&<div className="fashion-auth-tabs"><button className="active" type="button">Vendor Sign In</button><button type="button" onClick={onVendorApply}>Seller Registration</button></div>}
     {fashionLayout&&audience==='admin'&&<div className="fashion-auth-tabs"><button className="active" type="button">Admin Sign In</button></div>}
-    <span className="eyebrow">CHROMA BEAUTY ACCOUNT</span><h3>{title}</h3>
+    <span className="eyebrow">CROMAFS ACCOUNT</span><h3>{title}</h3>
     <form key={mode} onSubmit={submit}>
       {mode==='signup' && <label>Full name<input name="full_name" autoComplete="name" maxLength={100} required/></label>}
       {mode!=='new-password' && <label>Email<input name="email" type="email" autoComplete="email" required/></label>}
