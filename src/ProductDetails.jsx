@@ -1,45 +1,74 @@
-import React, { useEffect, useId, useState } from 'react';
-import { ShoppingBag, Star } from 'lucide-react';
-import {useAuth} from './auth/AuthProvider';
+import React,{useEffect,useState} from 'react';
+import {ArrowLeft,ArrowRight,ChevronDown,Heart,Maximize2,Minus,Plus,Search,ShoppingBag,Star,UserRound,X} from 'lucide-react';
+import {Link,useNavigate} from 'react-router-dom';
 import {api,unwrapData} from './lib/api';
 import {mapCatalogProduct} from './services/catalog';
+import {changeQty,removeFromCart} from './store';
+import {useDispatch} from 'react-redux';
+import FashionShopNav from './FashionShopNav';
 
-export function productImage(product,width) {
-  return product.image||'';
-}
+export function productImage(product) { return product?.image||''; }
 
-export default function ProductDetails({ product, add, saved, toggleSaved, onSelect }) {
-  const {user}=useAuth();
-  const sizeId=useId(),colorId=useId();
+export default function ProductDetails({product,loading,error,saved,toggleSaved,onSelect,add,buyNow,onCart,cartOpen=false,onCartClose,cart=[],cartTotal=0,cartRef,commerceError='',onCheckout,onCategory,categories=[],cartCount=0,wishlistCount=0,user,workspacePath='/account',searchValue='',onSearch,notice=''}) {
+  const navigate=useNavigate(),dispatch=useDispatch();
   const [image,setImage]=useState('');
   const [size,setSize]=useState('');
   const [color,setColor]=useState('');
   const [quantity,setQuantity]=useState(1);
   const [message,setMessage]=useState('');
   const [related,setRelated]=useState([]);
-  useEffect(()=>{let active=true;if(!product.slug)return;api(`/products/${encodeURIComponent(product.slug)}/recommendations?limit=4`,{auth:false}).then(result=>{if(active)setRelated((unwrapData(result)||[]).map(mapCatalogProduct));}).catch(()=>{if(active)setRelated([]);});if(user)api('/recently-viewed',{method:'POST',body:{product_id:product.id}}).catch(()=>{});return()=>{active=false;};},[product.id,product.slug,user?.id]);
-  const variants=product.variants||[];
-  const sizes=product.sizes ? product.sizes.split(',').map(value=>value.trim()).filter(Boolean) : [];
-  const colors=product.colors ? product.colors.split(',').map(value=>value.trim()).filter(Boolean) : [];
-  const selectedVariant=variants.find(variant=>(!size||(variant.variant_size||variant.size)===size)&&(!color||(variant.variant_color||variant.color)===color));
-  return <div className="product-modal">
-    <div><img src={image||productImage(product,600)} alt={product.name}/>{product.images?.length>1&&<div className="shade-options">{product.images.map((url,index)=><button key={url} aria-pressed={(image||product.image)===url} onClick={()=>setImage(url)}>Photo {index+1}</button>)}</div>}</div>
-    <div className="product-details-panel"><p className="eyebrow">{product.category} / {product.brand}</p><h2>{product.name}</h2>
-      <div className="modal-rating"><Star size={14} fill="currentColor"/> {product.rating} · {product.reviews} reviews</div>
-      {product.description&&<p>{product.description}</p>}
-      <p>{product.shade}</p><div className="modal-price">₹{product.price}{product.old&&<del>₹{product.old}</del>}</div>
-      {sizes.length>0&&<label htmlFor={sizeId}>Size<select id={sizeId} aria-label="Size" value={size} onChange={event=>setSize(event.target.value)}><option value="">Choose size</option>{sizes.map(value=><option key={value}>{value}</option>)}</select></label>}
-      {colors.length>0&&<label htmlFor={colorId}>Color<select id={colorId} aria-label="Color" value={color} onChange={event=>setColor(event.target.value)}><option value="">Choose color</option>{colors.map(value=><option key={value}>{value}</option>)}</select></label>}
-      <label>Quantity<input type="number" min="1" max={product.stock>0?product.stock:undefined} value={quantity} onChange={event=>setQuantity(event.target.value)}/></label>
-      <button className="button button-outline" aria-pressed={saved} onClick={toggleSaved}>{saved?'Remove from wishlist':'Save to wishlist'}</button>
-      <button className="button button-dark modal-primary" disabled={product.stock===0} onClick={()=>{
-        if ((sizes.length&&!size)||(colors.length&&!color)) {setMessage('Choose a size and color where available.');return;}
-        if (!Number.isInteger(Number(quantity))||Number(quantity)<1||(product.stock>0&&Number(quantity)>product.stock)){setMessage('Enter an available quantity.');return;}
-        const chosen=selectedVariant?.id?{...product,...selectedVariant,id:selectedVariant.id}:product;
-        add({...chosen,shade:[size,color].filter(Boolean).join(' · ')||product.shade,quantity:Number(quantity)});
-      }}>{product.stock===0?'Out of stock':'Add to bag'} <ShoppingBag size={15}/></button>
-      {message&&<p className="data-error" role="alert">{message}</p>}
-      {related.length>0&&<section className="workspace-card"><h3>Related products</h3><div className="order-list">{related.map(item=><article key={item.id}><div><b>{item.name}</b><small>{item.brand} · ₹{Number(item.price).toLocaleString('en-IN')}</small></div><button className="table-action" onClick={()=>onSelect?.(item)}>View</button></article>)}</div></section>}
-    </div>
+  const [reviews,setReviews]=useState([]);
+  const [relatedError,setRelatedError]=useState('');
+  const [reviewsError,setReviewsError]=useState('');
+  const [relatedLoading,setRelatedLoading]=useState(false);
+  const [reviewsLoading,setReviewsLoading]=useState(false);
+  const [tab,setTab]=useState('Product details');
+  const [zoomOpen,setZoomOpen]=useState(false);
+  useEffect(()=>{setImage('');setSize('');setColor('');setQuantity(1);setMessage('');},[product?.id]);
+  useEffect(()=>{let active=true;if(!product?.slug){setRelated([]);setReviews([]);setRelatedError('');setReviewsError('');return()=>{active=false;};}setRelatedLoading(true);setReviewsLoading(true);setRelatedError('');setReviewsError('');setRelated([]);setReviews([]);const rows=data=>Array.isArray(data)?data:Array.isArray(data?.data)?data.data:Array.isArray(data?.reviews)?data.reviews:Array.isArray(data?.items)?data.items:[];api(`/products/${encodeURIComponent(product.slug)}/recommendations?limit=4`,{auth:false}).then(result=>{if(active)setRelated(rows(unwrapData(result)).map(mapCatalogProduct));}).catch(failure=>{if(active)setRelatedError(failure.message);}).finally(()=>{if(active)setRelatedLoading(false);});api(`/products/${encodeURIComponent(product.slug)}/reviews?per_page=10&page=1`,{auth:false}).then(result=>{if(active)setReviews(rows(unwrapData(result)));}).catch(failure=>{if(active)setReviewsError(failure.message);}).finally(()=>{if(active)setReviewsLoading(false);});if(user)api('/recently-viewed',{method:'POST',body:{product_id:product.id}}).catch(()=>{});return()=>{active=false;};},[product?.id,product?.slug,user?.id]);
+  const variants=product?.variants||[];
+  const sizes=[...new Set(variants.map(item=>item.variant_size||item.size).filter(Boolean))];
+  const colors=[...new Set(variants.map(item=>item.variant_color||item.color).filter(Boolean))];
+  const matches=(variant,sizeValue,colorValue)=>(!sizeValue||(variant.variant_size||variant.size)===sizeValue)&&(!colorValue||(variant.variant_color||variant.color)===colorValue);
+  const isAvailable=(sizeValue,colorValue)=>variants.some(variant=>matches(variant,sizeValue,colorValue)&&variant.is_active!==false&&Number(variant.stock??variant.stock_quantity??1)>0);
+  const selectedVariant=variants.find(variant=>matches(variant,size,color));
+  const needsVariantChoice=variants.length>0&&(sizes.length>0||colors.length>0);
+  const images=product?.images?.length?product.images:[productImage(product)].filter(Boolean);
+  const activeImage=image||images[0]||'';
+  const stock=needsVariantChoice?(selectedVariant?.stock??selectedVariant?.stock_quantity):selectedVariant?.stock??selectedVariant?.stock_quantity??product?.stock;
+  const price=selectedVariant?.price??product?.price;
+  const old=selectedVariant?.compare_at_price??product?.old;
+  const rating=Number(product?.rating||0),reviewCount=Number(product?.reviews||0);
+  const itemForCart=()=>({...product,...(selectedVariant?.id?selectedVariant:{}),id:selectedVariant?.id||product.id,image:activeImage,price:Number(price),shade:[color,size].filter(Boolean).join(' · ')||product.shade,quantity:Number(quantity)});
+  const addItem=handler=>{if((sizes.length&&!size)||(colors.length&&!color)){setMessage('Choose an available size and color first.');return;}if(needsVariantChoice&&!selectedVariant){setMessage('That size and color combination is unavailable. Choose another option.');return;}if(!Number.isInteger(Number(quantity))||Number(quantity)<1||(stock!==undefined&&Number(quantity)>Number(stock))){setMessage('Enter an available quantity.');return;}handler(itemForCart());setMessage('Added to your bag.');};
+  const money=value=>`₹${Number(value||0).toLocaleString('en-IN')}`;
+  const setChosenSize=value=>{if(color&&!isAvailable(value,color))setColor('');setSize(value);setMessage('');};
+  const setChosenColor=value=>{if(size&&!isAvailable(size,value))setSize('');setColor(value);setMessage('');};
+  useEffect(()=>{if(!zoomOpen)return;const onKeyDown=event=>{if(event.key==='Escape')setZoomOpen(false);if(event.key==='ArrowRight'&&images.length)setImage(images[(images.indexOf(activeImage)+1)%images.length]);if(event.key==='ArrowLeft'&&images.length)setImage(images[(images.indexOf(activeImage)-1+images.length)%images.length]);};window.addEventListener('keydown',onKeyDown);return()=>window.removeEventListener('keydown',onKeyDown);},[zoomOpen,images,activeImage]);
+
+  return <div className="fashion-product-page">
+    <div className="fashion-promo">Free Shipping Above ₹999 <span>│</span> Easy Returns (7 Days) <span>│</span> Secure Payments</div>
+    <header className="fashion-header product-page-header"><Link to="/" className="fashion-wordmark">CromaFS</Link><FashionShopNav categories={categories} onCategory={category=>onCategory?.(category)}/><form className="fashion-search" onSubmit={event=>{event.preventDefault();navigate('/#catalog-results');}}><input aria-label="Search clothing" value={searchValue} onChange={event=>onSearch?.(event.target.value)} placeholder="Search for clothing, brands and more..."/><button aria-label="Search"><Search size={15}/></button></form><div className="fashion-actions"><Link aria-label="Account" to={user?workspacePath:'/account'}><UserRound size={18}/></Link><Link aria-label="Wishlist" to="/?view=wishlist"><Heart size={18}/>{wishlistCount>0&&<i>{wishlistCount}</i>}</Link><button aria-label="Shopping bag" onClick={onCart}><ShoppingBag size={18}/>{cartCount>0&&<i>{cartCount}</i>}</button></div></header>
+    <main className="product-page-content">
+      <nav className="product-breadcrumbs" aria-label="Breadcrumb"><Link to="/">Home</Link><span>›</span>{product?.category&&<><Link to="/">{product.category}</Link><span>›</span></>}{product?.subcategory&&<><span>{product.subcategory}</span><span>›</span></>}<span>{product?.name||'Product'}</span></nav>
+      {loading?<div className="product-loading" role="status">Loading product details…</div>:error?<div className="product-load-error" role="alert"><p>{error}</p><Link className="button button-outline" to="/"><ArrowLeft size={15}/> Back to shop</Link></div>:!product?<div className="product-load-error"><p>This product is unavailable.</p><Link className="button button-outline" to="/"><ArrowLeft size={15}/> Back to shop</Link></div>:<>
+        <section className="product-main-grid"><div className="product-gallery"><div className="product-thumbnails">{images.map((url,index)=><button className={activeImage===url?'active':''} key={`${url}-${index}`} onClick={()=>setImage(url)} aria-label={`View product image ${index+1}`} aria-pressed={activeImage===url}><img src={url} alt=""/></button>)}</div><div className="product-hero-image">{activeImage?<img src={activeImage} alt={product.name}/>:<div className="product-image-empty">No product image was returned by the catalog API.</div>}{product.tag&&<span className="product-new-tag">{product.tag}</span>}<button className={`product-save ${saved?'saved':''}`} onClick={toggleSaved} aria-label={saved?'Remove from wishlist':'Save to wishlist'} aria-pressed={saved}><Heart size={20} fill={saved?'currentColor':'none'}/></button>{activeImage&&<button className="product-zoom-trigger" onClick={()=>setZoomOpen(true)} aria-label="Zoom product image"><Maximize2 size={17}/></button>}<div className="product-image-dots">{images.map((url,index)=><button key={`${index}-${url}`} onClick={()=>setImage(url)} className={activeImage===url?'active':''} aria-label={`Select image ${index+1}`}/>)}</div></div></div>
+          <div className="product-details-panel"><span className="fashion-kicker">{[product.category,product.brand].filter(Boolean).join(' / ')}</span><h1>{product.name}</h1>{(rating>0||reviewCount>0)&&<div className="product-rating"><span><Star size={15} fill="currentColor"/> {rating>0?rating.toFixed(1):'Rated'}{reviewCount>0&&` (${reviewCount} reviews)`}</span></div>}<div className="product-price-line"><strong>{money(price)}</strong>{old&&Number(old)>Number(price)&&<><del>{money(old)}</del><span>{Math.round((Number(old)-Number(price))*100/Number(old))}% OFF</span></>}</div><small className="product-tax-note">Inclusive of applicable taxes</small>
+            {colors.length>0&&<fieldset className="product-option-group"><legend>Color{color?`: ${color}`:''}</legend><div className="product-color-options">{colors.map(name=>{const variant=variants.find(item=>(item.variant_color||item.color)===name);return <button key={name} title={name} aria-label={name} aria-pressed={color===name} className={color===name?'active':''} style={{'--option-color':variant?.color_hex||variant?.color||'#d9d0c4'}} disabled={!isAvailable(size,name)} onClick={()=>setChosenColor(name)}/>;})}</div></fieldset>}
+            {sizes.length>0&&<fieldset className="product-option-group"><legend>Size <span>{sizes.join(' · ')}</span></legend><div className="product-size-options">{sizes.map(value=><button key={value} className={size===value?'active':''} aria-pressed={size===value} disabled={!isAvailable(value,color)} onClick={()=>setChosenSize(value)}>{value}</button>)}</div></fieldset>}
+            {product.size_fit&&<p className="product-fit-note">{product.size_fit}</p>}
+            <div className="product-quantity"><label htmlFor="product-quantity">Quantity</label><div><button aria-label="Decrease quantity" disabled={quantity<=1} onClick={()=>setQuantity(value=>Math.max(1,Number(value)-1))}><Minus size={14}/></button><span>{quantity}</span><button aria-label="Increase quantity" disabled={stock!==undefined&&quantity>=Number(stock)} onClick={()=>setQuantity(value=>Number(value)+1)}><Plus size={14}/></button></div>{stock===0&&<small>Out of stock</small>}</div>
+            <div className="product-purchase-actions"><button className="button button-dark" disabled={stock===0} onClick={()=>addItem(add)}><ShoppingBag size={16}/>{stock===0?'Out of stock':'Add to bag'}</button><button className="button button-outline" disabled={stock===0} onClick={()=>addItem(buyNow)}><span>↗</span> Buy now</button></div>{message&&<p className="data-error" role="alert">{message}</p>}
+            <div className="product-assurances"><div><span>♧</span><p><b>Delivery options</b><small>Shown at checkout</small></p></div><div><span>↻</span><p><b>Returns</b><small>See marketplace policy</small></p></div><div><span>♢</span><p><b>Payment options</b><small>Available at checkout</small></p></div></div>
+          </div>
+        </section>
+        <section className="product-lower-grid"><div className="product-info-area"><div className="product-tabs" role="tablist">{['Product details','Size & fit','Material & care',`Reviews${reviewCount?` (${reviewCount})`:''}`].map((label,index)=>{const key=['Product details','Size & fit','Material & care','Reviews'][index];return <button key={key} role="tab" aria-selected={tab===key} className={tab===key?'active':''} onClick={()=>setTab(key)}>{label}</button>;})}</div>{tab==='Product details'?<div className="product-info-copy">{product.description?<p>{product.description}</p>:<p>Product description was not provided by the marketplace.</p>}{product.details&&<p>{Array.isArray(product.details)?product.details.join(' · '):product.details}</p>}</div>:tab==='Size & fit'?<div className="product-info-copy">{product.size_fit?<p>{product.size_fit}</p>:sizes.length?<p>Available sizes: {sizes.join(', ')}.</p>:<p>Size and fit information was not provided by the marketplace.</p>}</div>:tab==='Material & care'?<div className="product-info-copy"><p>{product.material||product.fabric||'Material information was not provided by the marketplace.'}</p>{product.care_instructions&&<p>{product.care_instructions}</p>}</div>:<div className="product-reviews">{reviewsLoading?<p className="product-info-empty">Loading published reviews…</p>:reviewsError?<p className="product-info-error" role="alert">Couldn’t load reviews: {reviewsError}</p>:reviews.length?reviews.map(review=><article key={review.id}><div><b>{review.customer?.full_name||review.customer_name||review.name||'Customer review'}</b><span><Star size={12} fill="currentColor"/> {review.rating??'—'}</span></div><p>{review.comment||review.body||'—'}</p></article>):<p className="product-info-empty">No published reviews were returned by the marketplace API.</p>}</div>}</div>
+          <section className="product-related"><div className="product-related-heading"><h2>You might also like</h2><Link to="/">View all <ArrowRight size={14}/></Link></div>{relatedLoading?<p className="product-info-empty">Loading recommendations…</p>:relatedError?<p className="product-info-error" role="alert">Couldn’t load recommendations: {relatedError}</p>:related.length?<div className="product-related-grid">{related.map(item=><button className="product-related-card" key={item.id} onClick={()=>onSelect(item)}><span>{item.image?<img src={item.image} alt={item.name}/>:<span className="product-related-empty">No image</span>}</span><b>{item.name}</b><strong>{money(item.price)}</strong></button>)}</div>:<p className="product-info-empty">No related products were returned by the marketplace API.</p>}</section>
+        </section>
+      </>}
+    </main>
+    {cartOpen&&<div className="overlay" onMouseDown={event=>event.target===event.currentTarget&&onCartClose?.()}><aside className="drawer" role="dialog" aria-modal="true" aria-label="Shopping bag" ref={cartRef}><div className="drawer-head"><div><span className="eyebrow">YOUR BAG</span><h2>Shopping bag <span>({cartCount})</span></h2></div><button className="icon-button" aria-label="Close bag" onClick={onCartClose}><X/></button></div>{commerceError&&<p className="auth-message" role="status">{commerceError}</p>}{cart.length===0?<div className="cart-empty"><div>✳</div><h3>Your bag is empty.</h3><p>Browse the live marketplace catalog to find something you like.</p><Link className="button button-dark" to="/" onClick={onCartClose}>Continue shopping <ArrowRight size={15}/></Link></div>:<><div className="cart-items">{cart.map(item=><div className="cart-item" key={item.cartKey||item.id}><img src={productImage(item)} alt=""/><div className="cart-item-info"><b>{item.name}</b><small>{item.brand} · {item.shade}</small><div className="qty"><button aria-label="Decrease quantity" onClick={()=>dispatch(changeQty({id:item.cartKey||item.id,delta:-1}))}><Minus size={12}/></button><span>{item.qty}</span><button aria-label="Increase quantity" disabled={item.stock!==undefined&&item.qty>=item.stock} onClick={()=>dispatch(changeQty({id:item.cartKey||item.id,delta:1}))}><Plus size={12}/></button><button className="remove" onClick={()=>dispatch(removeFromCart(item.cartKey||item.id))}>Remove</button></div></div><b>{money(item.price*item.qty)}</b></div>)}</div><div className="cart-bottom"><div className="subtotal"><span>Item subtotal</span><b>{money(cartTotal)}</b></div><small>Final delivery charges and discounts are calculated by the marketplace.</small><button className="button button-dark checkout" onClick={onCheckout}>Continue to checkout <ArrowRight size={16}/></button></div></>}</aside></div>}
+    {zoomOpen&&activeImage&&<div className="product-lightbox" role="dialog" aria-modal="true" aria-label={`${product.name} image zoom`} onMouseDown={event=>event.target===event.currentTarget&&setZoomOpen(false)}><button className="product-lightbox-close" aria-label="Close image zoom" onClick={()=>setZoomOpen(false)}><X size={22}/></button>{images.length>1&&<button className="product-lightbox-prev" aria-label="Previous product image" onClick={()=>setImage(images[(images.indexOf(activeImage)-1+images.length)%images.length])}>‹</button>}<img src={activeImage} alt={product.name}/>{images.length>1&&<button className="product-lightbox-next" aria-label="Next product image" onClick={()=>setImage(images[(images.indexOf(activeImage)+1)%images.length])}>›</button>}</div>}
+    {notice&&<div className="toast"><ShoppingBag size={15}/>{notice}</div>}
   </div>;
 }

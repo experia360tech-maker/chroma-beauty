@@ -16,7 +16,7 @@ export function mapCatalogProduct(row) {
     id:row.id,
     slug:row.slug,
     name:row.name||'',
-    brand:row.brand?.name||row.brand_name||row.brand||'Independent brand',
+    brand:row.brand?.name||row.brand_name||row.brand||'',
     category:row.category?.name||row.category_name||'Uncategorized',
     subcategory:row.parent_category?.name||row.subcategory||'',
     price,
