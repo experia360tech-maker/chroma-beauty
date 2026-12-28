@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { ArrowRight, LogOut } from 'lucide-react';
 import { useAuth } from './AuthProvider';
 
-export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin', audience = 'customer' }) {
+export default function AuthPanel({ onDone, onDashboard, onVendorApply, initialMode = 'signin', audience = 'customer', fashionLayout = false }) {
   const auth = useAuth();
   const user = auth.user;
   const profile = auth.profile;
@@ -71,7 +71,10 @@ export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin',
   const confirm = mode === 'signup' || mode === 'new-password';
   const title = { signin: audience === 'customer' ? 'Welcome back' : audience === 'vendor' ? 'Vendor sign in' : 'Admin sign in', signup: 'Create your account', reset: 'Forgot password', 'new-password': 'Choose a new password' }[mode];
 
-  return <div className="auth-panel">
+  return <div className={fashionLayout?'auth-panel fashion-auth-panel':'auth-panel'}>
+    {fashionLayout&&audience==='customer'&&<div className="fashion-auth-tabs"><button className={mode==='signin'||mode==='reset'?'active':''} onClick={()=>changeMode('signin')}>Sign In</button><button className={mode==='signup'?'active':''} onClick={()=>changeMode('signup')}>Create Account</button></div>}
+    {fashionLayout&&audience==='vendor'&&<div className="fashion-auth-tabs"><button className="active" type="button">Vendor Sign In</button><button type="button" onClick={onVendorApply}>Seller Registration</button></div>}
+    {fashionLayout&&audience==='admin'&&<div className="fashion-auth-tabs"><button className="active" type="button">Admin Sign In</button></div>}
     <span className="eyebrow">CHROMA BEAUTY ACCOUNT</span><h3>{title}</h3>
     <form key={mode} onSubmit={submit}>
       {mode==='signup' && <label>Full name<input name="full_name" autoComplete="name" maxLength={100} required/></label>}
@@ -87,7 +90,7 @@ export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin',
     {error&&<p className="data-error" role="alert">{error}</p>}
     <div className="auth-links">
       {mode==='signin'&&<button onClick={()=>changeMode('reset')}>Forgot password?</button>}
-      {mode==='signin'&&audience!=='admin'?<button onClick={()=>changeMode('signup')}>Create an account</button>:mode!=='signin'&&<button onClick={()=>changeMode('signin')}>Back to sign in</button>}
+      {mode==='signin'&&audience==='customer'&&!fashionLayout?<button onClick={()=>changeMode('signup')}>Create an account</button>:mode!=='signin'&&<button onClick={()=>changeMode('signin')}>Back to sign in</button>}
     </div>
   </div>;
 }
