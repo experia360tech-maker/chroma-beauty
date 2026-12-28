@@ -1,8 +1,8 @@
 import React, { createContext, useContext, useState } from 'react';
-import { isSupabaseConfigured } from '../lib/supabase';
 
 const PreviewContext = createContext(null);
-const enabled = !isSupabaseConfigured && new URLSearchParams(window.location.search).get('preview') === '1';
+// Local preview fixtures are disabled; storefront and portal data must come from the API.
+const enabled = false;
 const admin = { id: 'preview-admin', full_name: 'Preview administrator', email: 'admin@example.test', role: 'admin', is_active: true };
 
 export function PreviewProvider({ children }) {

@@ -1,43 +1,72 @@
-import { supabase } from '../lib/supabase';
+import { api, fetchAll, isApiConfigured } from '../lib/api';
+
+const list=value=>Array.isArray(value)?value:[];
+const imageUrl=value=>typeof value==='string'?value:(value?.url||value?.image_url||'');
 
 export function mapCatalogProduct(row) {
-  const images = supabase ? [...(row.product_images || [])]
-    .sort((a,b)=>a.display_order-b.display_order)
-    .map(item=>supabase.storage.from('product-media').getPublicUrl(item.storage_path).data.publicUrl) : [];
+  const images=list(row.images||row.product_images).map(imageUrl).filter(Boolean);
+  const primary=list(row.images).find(item=>item?.is_primary);
+  const mainImage=imageUrl(primary)||images[0]||imageUrl(row.image)||'';
+  const variants=list(row.variants);
+  const options=variants.map(v=>[v.variant_color||v.color,v.variant_size||v.size].filter(Boolean).join(' · ')).filter(Boolean);
+  const price=Number(row.price||0);
+  const old=Number(row.compare_at_price||row.old_price||0);
   return {
-    id: row.id,
-    name: row.name,
-    brand: row.brands?.name ?? 'Independent brand',
-    category: row.categories?.name ?? 'Uncategorized',
-    price: Number(row.sale_price ?? row.price),
-    old: row.sale_price ? Number(row.price) : null,
-    rating: Number(row.rating ?? 0),
-    reviews: Number(row.review_count ?? 0),
-    tag: row.is_featured ? 'FEATURED' : '',
-    shade: row.product_variants?.filter(v => v.is_active).map(v => [v.color, v.size].filter(Boolean).join(' · ')).filter(Boolean).join(', ') || 'Standard',
-    color: row.product_variants?.find(v => v.color_hex)?.color_hex ?? '#d8c6bc',
-    image: images[0] || '',
-    images,
+    ...row,
+    id:row.id,
+    slug:row.slug,
+    name:row.name||'',
+    brand:row.brand?.name||row.brand_name||row.brand||'Independent brand',
+    category:row.category?.name||row.category_name||'Uncategorized',
+    subcategory:row.parent_category?.name||row.subcategory||'',
+    price,
+    old:old>price?old:null,
+    rating:Number(row.rating_average??row.rating??0),
+    reviews:Number(row.rating_count??row.review_count??0),
+    tag:row.is_new?'NEW':row.is_featured?'FEATURED':'',
+    shade:options.join(', ')||row.variant_label||'Standard',
+    sizes:variants.map(v=>v.variant_size||v.size).filter(Boolean).join(', '),
+    colors:variants.map(v=>v.variant_color||v.color).filter(Boolean).join(', '),
+    variants,
+    color:variants.find(v=>v.color_hex)?.color_hex||'#d8c6bc',
+    stock:Number(row.stock??row.stock_quantity??0),
+    image:mainImage,
+    images:mainImage?[mainImage,...images.filter(url=>url!==mainImage)]:images,
   };
 }
 
-export async function fetchPublishedProducts() {
-  if (!supabase) return { data: null, error: new Error('Supabase is not configured') };
-  const { data, error } = await supabase
-    .from('products')
-    .select('id,name,price,sale_price,rating,review_count,is_featured,brands(name),categories(name),product_images(storage_path,display_order),product_variants(size,color,color_hex,is_active)')
-    .eq('status', 'published')
-    .order('created_at', { ascending: false });
-  return { data: data?.map(mapCatalogProduct) ?? null, error };
+export async function fetchPublishedProducts(params={}) {
+  if(!isApiConfigured)return {data:null,error:new Error('Marketplace API is not configured.')};
+  try{return {data:(await fetchAll('/products',params)).map(mapCatalogProduct),error:null};}
+  catch(error){return {data:null,error};}
+}
+
+function flattenCategories(tree,depth=0,result=[]) {
+  for(const category of list(tree)){
+    result.push({...category,depth});
+    flattenCategories(category.children,depth+1,result);
+  }
+  return result;
 }
 
 export async function fetchVisibleCategories() {
-  if (!supabase) return { data: null, error: new Error('Supabase is not configured') };
-  const { data, error } = await supabase.from('categories')
-    .select('id,name,slug,description,image_path,display_order')
-    .eq('is_visible', true)
-    .order('display_order', { ascending: true });
-  const colors=['#f3e2db','#e9e3ee','#e7e8dc','#e9dfd5','#dcebe5','#f7e3df','#eee3d4','#e5e7e8','#e9ddda','#e7e2ed'];
-  const icons=['♙','♡','✿','♧','↗','✳','✦','◇','❋','◒'];
-  return { data: data?.map((category,index)=>({...category,color:colors[index%colors.length],icon:icons[index%icons.length]})) ?? null, error };
+  if(!isApiConfigured)return {data:null,error:new Error('Marketplace API is not configured.')};
+  try{
+    const colors=['#f3e2db','#e9e3ee','#e7e8dc','#e9dfd5','#dcebe5','#f7e3df','#eee3d4','#e5e7e8','#e9ddda','#e7e2ed'];
+    const icons=['♙','♡','✿','♧','↗','✳','✦','◇','❋','◒'];
+    const response=await api('/categories',{auth:false});
+    const data=response?.data||[];
+    const flat=flattenCategories(data);
+    return {data:flat.map((item,index)=>({...item,color:colors[index%colors.length],icon:icons[index%icons.length]})),error:null};
+  }catch(error){return {data:null,error};}
+}
+
+export async function fetchProduct(slug) {
+  const response=await api(`/products/${encodeURIComponent(slug)}`,{auth:false});
+  return mapCatalogProduct(response?.data||response);
+}
+
+export async function fetchLatestArrivals(limit=8) {
+  try{const response=await api(`/latest-arrivals?per_page=${Math.max(1,Math.min(50,Number(limit)||8))}`,{auth:false});return {data:(response?.data||[]).map(mapCatalogProduct),error:null};}
+  catch(error){return {data:[],error};}
 }

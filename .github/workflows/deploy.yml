@@ -30,9 +30,7 @@ jobs:
       - name: Build site
         run: npm run build
         env:
-          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
-          VITE_SUPABASE_ANON_KEY: ${{ vars.VITE_SUPABASE_ANON_KEY }}
-          VITE_RAZORPAY_KEY_ID: ${{ vars.VITE_RAZORPAY_KEY_ID }}
+          VITE_API_URL: ${{ vars.VITE_API_URL || 'https://chroma-beauty-api.onrender.com' }}
       - name: Support client-side routes
         run: cp dist/index.html dist/404.html
       - name: Upload Pages artifact

@@ -1,78 +1,57 @@
-import React, { useCallback, useEffect, useState } from 'react';
-import { ArrowRight, RefreshCw } from 'lucide-react';
-import { supabase } from '../lib/supabase';
+import React,{useCallback,useEffect,useState} from 'react';
+import {ArrowRight,RefreshCw} from 'lucide-react';
+import {api,fetchAll,unwrapData} from '../lib/api';
+
+const tabs=['Dashboard','Vendors','Products','Customers','Orders','Returns','Reviews','Coupons','Categories','Reports','Settings'];
+const rows=result=>Array.isArray(result?.data)?result.data:Array.isArray(result)?result:[];
+const messageOf=row=>row?.message||row?.email||row?.name||row?.business_name||`#${row?.id}`;
 
 export default function AdminWorkspace() {
-  const [apps,setApps]=useState([]),[pendingProducts,setPendingProducts]=useState([]),[payouts,setPayouts]=useState([]),[stats,setStats]=useState(null),[docs,setDocs]=useState({}),[reasons,setReasons]=useState({}),[productReasons,setProductReasons]=useState({}),[loading,setLoading]=useState(true),[busy,setBusy]=useState(''),[error,setError]=useState(''),[message,setMessage]=useState('');
-  const load=useCallback(async()=>{
-    setLoading(true);setError('');
-    const results=await Promise.all([
-      supabase.from('vendor_applications').select('id,user_id,status,full_name,email,phone,business_name,store_name,description,business_category,address,city,state,postal_code,country,gst_number,pan_number,logo_path,banner_path,review_reason,created_at').order('created_at',{ascending:false}),
-      supabase.from('profiles').select('id,role,is_active',{count:'exact',head:true}).eq('role','customer'),
-      supabase.from('vendor_applications').select('id,status',{count:'exact'}),
-      supabase.from('products').select('id,status',{count:'exact'}),
-      supabase.from('orders').select('grand_total,payment_status',{count:'exact'}),
-      supabase.from('products').select('id,name,sku,price,stock_quantity,vendor_id,categories(name),brands(name)').eq('status','pending').order('created_at',{ascending:true}),
-      supabase.from('payouts').select('id,vendor_id,amount,status,payment_reference,created_at').order('created_at',{ascending:false}),
-    ]);
-    const failed=results.find(r=>r.error);
-    if(failed)setError(failed.error.message);
-    else {
-      setApps(results[0].data||[]);setPendingProducts(results[5].data||[]);setPayouts(results[6].data||[]);
-      const appsData=results[2].data||[],productsData=results[3].data||[],orderData=results[4].data||[];
-      setStats({customers:results[1].count??0,vendors:appsData.length,approved:appsData.filter(a=>a.status==='approved').length,pending:appsData.filter(a=>a.status==='pending').length,rejected:appsData.filter(a=>a.status==='rejected').length,products:results[3].count??0,pendingProducts:productsData.filter(p=>p.status==='pending').length,orders:results[4].count??0,revenue:orderData.filter(o=>o.payment_status==='paid').reduce((sum,o)=>sum+Number(o.grand_total),0)});
-      const documentPairs=await Promise.all((results[0].data||[]).map(async app=>{
-        const {data:rows,error:docError}=await supabase.from('vendor_documents').select('id,document_type,storage_path').eq('application_id',app.id);
-        if(docError)return [app.id,[]];
-        const links=await Promise.all((rows||[]).map(async d=>{const {data}=await supabase.storage.from('vendor-documents').createSignedUrl(d.storage_path,300);return {...d,url:data?.signedUrl};}));
-        const [logo,banner]=await Promise.all([app.logo_path?supabase.storage.from('vendor-application-media').createSignedUrl(app.logo_path,300):Promise.resolve({data:null}),app.banner_path?supabase.storage.from('vendor-application-media').createSignedUrl(app.banner_path,300):Promise.resolve({data:null})]);
-        return [app.id,{documents:links,logoUrl:logo.data?.signedUrl,bannerUrl:banner.data?.signedUrl}];
-      }));
-      setDocs(Object.fromEntries(documentPairs));
-    }
-    setLoading(false);
-  },[]);
+  const [tab,setTab]=useState('Dashboard'),[data,setData]=useState(null),[loading,setLoading]=useState(true),[busy,setBusy]=useState(false),[error,setError]=useState(''),[message,setMessage]=useState(''),[search,setSearch]=useState(''),[status,setStatus]=useState(''),[report,setReport]=useState('sales'),[arrivalDays,setArrivalDays]=useState(14);
+  const load=useCallback(async()=>{setLoading(true);setError('');try{let result;const query=new URLSearchParams();if(search.trim())query.set('search',search.trim());if(status)query.set('status',status);query.set('per_page','50');
+    if(tab==='Dashboard')result=await api('/admin/dashboard');
+    else if(tab==='Vendors')result={data:await fetchAll('/admin/vendors',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Products')result={data:await fetchAll('/admin/products',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Customers')result={data:await fetchAll('/admin/customers',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Orders')result={data:await fetchAll('/admin/orders',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Returns')result={data:await fetchAll('/admin/returns',{per_page:'50'},{auth:true})};
+    else if(tab==='Reviews')result={data:await fetchAll('/admin/reviews',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Coupons')result={data:await fetchAll('/admin/coupons',status?{status}:{},{auth:true})};
+    else if(tab==='Categories')result={data:await fetchAll('/admin/categories',Object.fromEntries(query),{auth:true})};
+    else if(tab==='Settings')result=await api('/admin/settings/latest-arrivals');
+    else result=await api(`/admin/reports/${report}?${query}`);
+    setData(result);}
+   catch(failure){setData(null);setError(failure.message);}finally{setLoading(false);}},[tab,search,status,report]);
   useEffect(()=>{load();},[load]);
-
-  const review=async(app,decision)=>{
-    const reason=(reasons[app.id]||'').trim();
-    if(decision==='rejected'&&!reason){setError('Add a rejection reason before rejecting an application.');return;}
-    setBusy(app.id);setError('');setMessage('');
-    const {error:reviewError}=await supabase.rpc('review_vendor_application',{application_id:app.id,decision,reason:reason||null});
-    if(reviewError)setError(reviewError.message);else setMessage(`${app.store_name}: ${decision==='needs_info'?'additional information requested':decision}.`);
-    setBusy('');await load();
-  };
-  const reviewProduct=async(product,decision)=>{
-    const reason=(productReasons[product.id]||'').trim();
-    if(decision==='rejected'&&!reason){setError('Add a rejection reason before rejecting a product.');return;}
-    setBusy(product.id);setError('');setMessage('');
-    const {error:reviewError}=await supabase.rpc('review_marketplace_product',{product_id:product.id,decision,reason:reason||null});
-    if(reviewError)setError(reviewError.message);else setMessage(`${product.name}: ${decision}.`);
-    setBusy('');await load();
-  };
-  const reviewPayout=async(payout,decision)=>{
-    setBusy(payout.id);setError('');const {error:reviewError}=await supabase.rpc('review_vendor_payout',{payout_id:payout.id,decision,review_note:null});
-    if(reviewError)setError(reviewError.message);else setMessage(`Payout request ${decision}.`);setBusy('');await load();
-  };
-  const markPayoutPaid=async(payout)=>{
-    const reference=window.prompt('Enter the authorized payment transaction reference');if(!reference?.trim())return;
-    setBusy(payout.id);setError('');const {error:paymentError}=await supabase.rpc('record_vendor_payout_payment',{payout_id:payout.id,payment_reference:reference.trim()});
-    if(paymentError)setError(paymentError.message);else setMessage('Payout recorded as paid with its transaction reference.');setBusy('');await load();
-  };
-  const setVendorActive=async(app,active)=>{
-    const confirmText=active?`Reactivate ${app.store_name}?`:`Suspend ${app.store_name}?`;
-    if(!window.confirm(confirmText))return;
-    setBusy(app.id);setError('');const {error:statusError}=await supabase.rpc('set_vendor_account_status',{target_vendor:app.user_id,active});
-    if(statusError)setError(statusError.message);else setMessage(`${app.store_name} ${active?'reactivated':'suspended'}.`);setBusy('');await load();
-  };
-
-  const pending=apps.filter(app=>app.status==='pending'||app.status==='needs_info');
-  return <section className="workspace wrap">
-    <div className="workspace-head"><div><span className="eyebrow">CHROMA BEAUTY CONTROL ROOM</span><h2>Marketplace administration</h2><p>Counts and applications are loaded from the connected database.</p></div><button className="button button-outline" onClick={load}><RefreshCw size={14}/> Refresh</button></div>
-    {error&&<div className="data-error" role="alert">{error}</div>}{message&&<div className="workspace-message" role="status">{message}</div>}
-    <div className="workspace-stats">{[['Customers',stats?.customers],['Vendor applications',stats?.vendors],['Approved vendors',stats?.approved],['Pending review',stats?.pending],['Rejected applications',stats?.rejected],['Products',stats?.products],['Products pending review',stats?.pendingProducts],['Orders',stats?.orders],['Paid order revenue',stats?`₹${stats.revenue.toLocaleString('en-IN')}`:undefined]].map(([label,value])=><article key={label}><span>{label}</span><b>{loading?'…':value??0}</b></article>)}</div>
-    <section className="workspace-card"><div className="workspace-card-head"><h3>Vendor applications</h3><span>{pending.length} need attention</span></div>{loading?<p className="workspace-empty">Loading applications…</p>:apps.length===0?<p className="workspace-empty">No vendor applications have been submitted.</p>:<div className="admin-application-list">{apps.map(app=><article className="admin-application" key={app.id}><div className="admin-application-top"><div><span className="eyebrow">{app.business_category} · {app.status.toUpperCase()}</span><h4>{app.store_name}</h4><p>{app.business_name} · {app.full_name}</p></div><time>{new Date(app.created_at).toLocaleDateString()}</time></div><div className="admin-application-details"><span><b>Email</b>{app.email}</span><span><b>Phone</b>{app.phone}</span><span><b>Address</b>{[app.address,app.city,app.state,app.postal_code,app.country].filter(Boolean).join(', ')}</span><span><b>GST / PAN</b>{app.gst_number||'—'} / {app.pan_number||'—'}</span><span className="wide"><b>Description</b>{app.description||'—'}</span></div><div className="admin-doc-links">{(docs[app.id]?.documents||[]).map(doc=>doc.url&&<a href={doc.url} target="_blank" rel="noreferrer" key={doc.id}>{doc.document_type.replaceAll('_',' ')} <ArrowRight size={12}/></a>)}{docs[app.id]?.logoUrl&&<a href={docs[app.id].logoUrl} target="_blank" rel="noreferrer">View store logo <ArrowRight size={12}/></a>}{docs[app.id]?.bannerUrl&&<a href={docs[app.id].bannerUrl} target="_blank" rel="noreferrer">View store banner <ArrowRight size={12}/></a>}</div>{app.review_reason&&<p className="review-reason">Previous review: {app.review_reason}</p>}{app.status!=='approved'&&app.status!=='rejected'&&<div className="review-actions"><input aria-label="Rejection or follow-up reason" placeholder="Reason for rejection / follow-up" value={reasons[app.id]||''} onChange={e=>setReasons(v=>({...v,[app.id]:e.target.value}))}/><button className="button button-outline" disabled={busy===app.id} onClick={()=>review(app,'needs_info')}>Request info</button><button className="button button-outline danger-button" disabled={busy===app.id} onClick={()=>review(app,'rejected')}>Reject</button><button className="button button-dark" disabled={busy===app.id} onClick={()=>review(app,'approved')}>{busy===app.id?'Saving…':'Approve'} <ArrowRight size={14}/></button></div>}</article>)}</div>}</section>
-    <section className="workspace-card admin-product-review"><div className="workspace-card-head"><h3>Product moderation</h3><span>{pendingProducts.length} pending</span></div>{loading?<p className="workspace-empty">Loading products…</p>:pendingProducts.length===0?<p className="workspace-empty">No products are awaiting review.</p>:<div className="table-scroll"><table><thead><tr><th>Product</th><th>Vendor</th><th>Category</th><th>Price</th><th>Stock</th><th>Review</th></tr></thead><tbody>{pendingProducts.map(product=><tr key={product.id}><td>{product.name}<small>{product.sku}</small></td><td>{product.vendor_id.slice(0,8)}</td><td>{product.categories?.name||'—'}</td><td>₹{Number(product.price).toLocaleString('en-IN')}</td><td>{product.stock_quantity}</td><td><div className="product-review-actions"><input placeholder="Rejection reason" aria-label={`Rejection reason for ${product.name}`} value={productReasons[product.id]||''} onChange={e=>setProductReasons(v=>({...v,[product.id]:e.target.value}))}/><button className="table-action danger" disabled={busy===product.id} onClick={()=>reviewProduct(product,'rejected')}>Reject</button><button className="table-action" disabled={busy===product.id} onClick={()=>reviewProduct(product,'published')}>Publish</button></div></td></tr>)}</tbody></table></div>}</section>
-    <section className="workspace-card admin-product-review"><div className="workspace-card-head"><h3>Payout management</h3><span>{payouts.filter(p=>p.status==='requested').length} requests to review</span></div>{loading?<p className="workspace-empty">Loading payouts…</p>:payouts.length===0?<p className="workspace-empty">No payout requests.</p>:<div className="table-scroll"><table><thead><tr><th>Date</th><th>Vendor</th><th>Amount</th><th>Status</th><th>Payment reference</th><th>Action</th></tr></thead><tbody>{payouts.map(payout=><tr key={payout.id}><td>{new Date(payout.created_at).toLocaleDateString()}</td><td>{payout.vendor_id.slice(0,8)}</td><td>₹{Number(payout.amount).toLocaleString('en-IN')}</td><td>{payout.status}</td><td>{payout.payment_reference||'—'}</td><td>{payout.status==='requested'&&<><button className="table-action danger" disabled={busy===payout.id} onClick={()=>reviewPayout(payout,'rejected')}>Reject</button><button className="table-action" disabled={busy===payout.id} onClick={()=>reviewPayout(payout,'approved')}>Approve</button></>}{payout.status==='approved'&&<button className="table-action" disabled={busy===payout.id} onClick={()=>markPayoutPaid(payout)}>Record payment</button>}</td></tr>)}</tbody></table></div>}</section>
+  const action=async(label,path,method='PATCH',body={})=>{setBusy(true);setError('');setMessage('');try{const result=await api(path,{method,body});setMessage(result?.message||`${label} completed.`);await load();}catch(failure){setError(failure.message);}finally{setBusy(false);}};
+  const createRecord=async()=>{if(tab==='Categories'){const name=window.prompt('Category name');if(!name?.trim())return;const description=window.prompt('Description')||'';await action('Category created','/admin/categories','POST',{name:name.trim(),description,is_active:true,sort_order:0});}else if(tab==='Coupons'){const code=window.prompt('Coupon code');if(!code?.trim())return;const type=window.prompt('Discount type: percent or fixed','percent');if(!['percent','fixed'].includes(type))return;const value=Number(window.prompt('Discount value'));if(!Number.isFinite(value)||value<=0)return;await action('Coupon created','/admin/coupons','POST',{code:code.trim().toUpperCase(),type,value,is_active:true});}};
+  useEffect(()=>{if(tab==='Settings'&&data?.data?.duration_days)setArrivalDays(data.data.duration_days);},[tab,data]);
+  const saveArrivalDays=event=>{event.preventDefault();if(!Number.isInteger(Number(arrivalDays))||Number(arrivalDays)<1||Number(arrivalDays)>365){setError('Enter a whole number from 1 to 365.');return;}action('Latest arrivals setting saved','/admin/settings/latest-arrivals','PUT',{duration_days:Number(arrivalDays)});};
+  const promptReason=async(row,path)=>{const reason=window.prompt('Reason');if(reason===null)return;await action('Vendor review',path,'PATCH',{reason});};
+  const list=rows(data);
+  const makeCsvDownload=async()=>{try{const blob=await api(`/admin/reports/${report}?format=csv`,{file:true});const url=URL.createObjectURL(blob);const anchor=document.createElement('a');anchor.href=url;anchor.download=`${report}-report.csv`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}catch(failure){setError(failure.message);}};
+  const downloadInvoice=async order=>{try{const blob=await api(`/admin/orders/${order.id}/invoice`,{file:true});const url=URL.createObjectURL(blob);window.open(url,'_blank','noopener');setTimeout(()=>URL.revokeObjectURL(url),60000);}catch(failure){setError(failure.message);}};
+  const display=(value)=>value===null||value===undefined?'—':typeof value==='object'?JSON.stringify(value):String(value);
+  return <section className="workspace wrap"><div className="workspace-head"><div><span className="eyebrow">CHROMA BEAUTY CONTROL ROOM</span><h2>Marketplace administration</h2><p>Marketplace records and actions are loaded from the admin API.</p></div><button className="button button-outline" onClick={load}><RefreshCw size={14}/> Refresh</button></div>{error&&<div className="data-error" role="alert">{error}</div>}{message&&<div className="workspace-message" role="status">{message}</div>}
+    <nav className="customer-tabs admin-tabs" aria-label="Admin modules">{tabs.map(item=><button key={item} className={tab===item?'active':''} onClick={()=>setTab(item)}>{item}</button>)}</nav>
+    {['Vendors','Products','Customers','Orders','Reviews','Categories'].includes(tab)&&<div className="workspace-actions admin-list-tools"><label>Search<input value={search} onChange={e=>setSearch(e.target.value)} onKeyDown={e=>e.key==='Enter'&&load()}/></label>{['Vendors','Products','Orders','Reviews'].includes(tab)&&<label>Status<select value={status} onChange={e=>setStatus(e.target.value)}><option value="">All</option>{['pending','approved','published','rejected','active','inactive','delivered','cancelled','hidden'].map(value=><option key={value}>{value}</option>)}</select></label>}<button className="button button-outline" onClick={load}>Apply</button></div>}
+    {tab==='Dashboard'&&<section className="workspace-card">{loading?<p className="workspace-empty">Loading dashboard…</p>:data?.data?<><div className="workspace-stats">{Object.entries(data.data).filter(([,value])=>typeof value==='number'||typeof value==='string').map(([key,value])=><article key={key}><span>{key.replaceAll('_',' ')}</span><b>{typeof value==='number'?value.toLocaleString():value}</b></article>)}</div><pre className="api-report-data">{JSON.stringify(data.data,null,2)}</pre></>:<p className="workspace-empty">No dashboard data was returned.</p>}</section>}
+    {tab==='Settings'&&<section className="workspace-card"><h3>Latest arrivals</h3>{loading?<p className="workspace-empty">Loading setting…</p>:<form className="customer-profile-form" onSubmit={saveArrivalDays}><label>NEW badge duration in days<input type="number" min="1" max="365" step="1" value={arrivalDays} onChange={e=>setArrivalDays(e.target.value)} required/></label><button className="button button-dark" disabled={busy}>{busy?'Saving…':'Save setting'} <ArrowRight size={14}/></button></form>}</section>}
+    {tab==='Reports'&&<section className="workspace-card"><div className="workspace-card-head"><h3>Reports and exports</h3><div className="workspace-actions"><select value={report} onChange={e=>setReport(e.target.value)}>{['sales','products','vendors','customers','coupons','inventory'].map(value=><option key={value}>{value}</option>)}</select><button className="button button-outline" onClick={makeCsvDownload}>Download CSV</button></div></div>{loading?<p className="workspace-empty">Loading report…</p>:<pre className="api-report-data">{JSON.stringify(unwrapData(data),null,2)}</pre>}</section>}
+    {loading&&tab!=='Dashboard'&&tab!=='Reports'?<p className="workspace-empty">Loading {tab.toLowerCase()}…</p>:<section className="workspace-card">{tab!=='Dashboard'&&tab!=='Reports'&&<div className="workspace-card-head"><h3>{tab}</h3><span>{list.length} returned by API</span>{['Coupons','Categories'].includes(tab)&&<button className="button button-dark" disabled={busy} onClick={createRecord}>Add {tab.slice(0,-1)}</button>}</div>}
+      {tab==='Returns'&&<DataTable rows={list} columns={['id','order_number','product_name','reason','amount','status']} renderAction={row=>row.status==='requested'?<><button className="table-action" disabled={busy} onClick={()=>action('Return approved',`/admin/returns/${row.id}`,'PATCH',{status:'approved'})}>Approve</button><button className="table-action danger" disabled={busy} onClick={()=>action('Return rejected',`/admin/returns/${row.id}`,'PATCH',{status:'rejected'})}>Reject</button></>:row.status==='approved'?<button className="table-action" disabled={busy} onClick={()=>{const reference=window.prompt('Unique receipt reference after the refund has been paid');if(reference)action('Refund recorded',`/admin/returns/${row.id}`,'PATCH',{status:'refunded',reference,restock:false});}}>Record paid refund</button>:null}/>}
+      {tab==='Vendors'&&<DataTable rows={list} columns={['id','business_name','business_phone','status','city','state']} renderAction={row=>row.status==='pending'?<><button className="table-action" disabled={busy} onClick={()=>action('Vendor approved',`/admin/vendors/${row.id}/approve`)}>Approve</button><button className="table-action danger" disabled={busy} onClick={()=>promptReason(row,`/admin/vendors/${row.id}/reject`)}>Reject</button></>:<button className="table-action" onClick={async()=>{try{const detail=unwrapData(await api(`/admin/vendors/${row.id}`));setMessage(JSON.stringify(detail));}catch(failure){setError(failure.message);}}}>Details</button>}/>}
+      {tab==='Products'&&<DataTable rows={list} columns={['id','name','sku','price','stock','status']} renderAction={row=>row.status==='pending'?<><button className="table-action" disabled={busy} onClick={()=>action('Product approved',`/admin/products/${row.id}/approve`)}>Approve</button><button className="table-action danger" disabled={busy} onClick={()=>promptReason(row,`/admin/products/${row.id}/reject`)}>Reject</button></>:<button className="table-action" onClick={()=>setMessage(JSON.stringify(row))}>Details</button>}/>}
+      {tab==='Customers'&&<DataTable rows={list} columns={['id','first_name','last_name','email','phone','is_active']} renderAction={row=><button className="table-action" disabled={busy} onClick={()=>action('Customer status updated',`/admin/customers/${row.id}/status`,'PATCH',{is_active:!row.is_active})}>{row.is_active?'Deactivate':'Activate'}</button>}/>}
+      {tab==='Orders'&&<DataTable rows={list} columns={['id','order_number','status','payment_status','grand_total','created_at']} renderAction={row=><><button className="table-action" onClick={()=>downloadInvoice(row)}>Invoice</button>{row.payment_method==='cod'&&row.payment_status!=='paid'&&<button className="table-action" disabled={busy} onClick={()=>{if(window.confirm('Confirm cash was collected for this order?'))action('COD payment recorded',`/admin/orders/${row.id}/payment`,'PATCH',{payment_status:'paid'});}}>Record COD payment</button>}{(row.vendor_orders||[]).map(part=><div key={part.id}><small>{part.vendor?.business_name||'Vendor'} · {part.status}</small>{(part.allowed_next_statuses||[]).map(next=><button className="table-action" disabled={busy} key={next} onClick={()=>{let carrier='',tracking_number='';if(next==='shipped'){carrier=window.prompt('Carrier name')||'';tracking_number=window.prompt('Tracking number')||'';if(!carrier||!tracking_number)return;}action('Vendor order updated',`/admin/orders/${row.id}/vendor-orders/${part.id}/status`,'PATCH',{status:next,...(carrier?{carrier,tracking_number}:{})});}}>{next}</button>)}</div>)}</>}/>}
+      {tab==='Reviews'&&<DataTable rows={list} columns={['id','product_name','customer_name','rating','comment','status']} renderAction={row=><><button className="table-action" disabled={busy} onClick={()=>action('Review status updated',`/admin/reviews/${row.id}/status`,'PATCH',{status:row.status==='published'?'hidden':'published'})}>{row.status==='published'?'Hide':'Publish'}</button><button className="table-action danger" disabled={busy} onClick={()=>{if(window.confirm('Permanently delete this review?'))action('Review deleted',`/admin/reviews/${row.id}`,'DELETE');}}>Delete</button></>}/>}
+      {tab==='Categories'&&<DataTable rows={list} columns={['id','name','parent_id','sort_order','is_active','is_visible']} renderAction={row=><button className="table-action" disabled={busy} onClick={()=>action('Category visibility updated',`/admin/categories/${row.id}`,'PATCH',{is_active:!row.is_active})}>{row.is_active?'Hide':'Show'}</button>}/>}
+      {tab==='Coupons'&&<DataTable rows={list} columns={['id','code','type','value','usage_limit','is_active','expires_at']} renderAction={row=><button className="table-action danger" disabled={busy} onClick={()=>{if(window.confirm(`Delete coupon ${row.code}?`))action('Coupon deleted',`/admin/coupons/${row.id}`,'DELETE');}}>Delete</button>}/>}
+      {!loading&&list.length===0&&tab!=='Dashboard'&&tab!=='Reports'&&<p className="workspace-empty">No {tab.toLowerCase()} records were returned.</p>}
+    </section>}
   </section>;
+}
+
+function DataTable({rows:records,columns,renderAction}) {
+  return <div className="table-scroll"><table><thead><tr>{columns.map(column=><th key={column}>{column.replaceAll('_',' ')}</th>)}{renderAction&&<th>Action</th>}</tr></thead><tbody>{records.map((row,index)=><tr key={row.id||index}>{columns.map(column=><td key={column}>{row[column]===null||row[column]===undefined?'—':typeof row[column]==='object'?JSON.stringify(row[column]):String(row[column])}</td>)}{renderAction&&<td>{renderAction(row)}</td>}</tr>)}</tbody></table></div>;
 }

@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { ArrowDown, ArrowRight, ArrowUpRight, Check, ChevronDown, Heart, Menu, Minus, Plus, Search, ShoppingBag, Sparkles, Star, UserRound, X } from 'lucide-react';
 import { addToCart, changeQty, removeFromCart, replaceCart, replaceWishlist, setCategory, setQuery, setSort, toggleWishlist } from './store';
-import { categories, imageUrl, products } from './data';
+import { imageUrl } from './data';
 import { useAuth } from './auth/AuthProvider';
 import AuthPanel from './auth/AuthPanel';
 import VendorApplicationForm from './auth/VendorApplicationForm';
@@ -11,9 +11,9 @@ import AdminWorkspace from './dashboards/AdminWorkspace';
 import CheckoutPanel from './checkout/CheckoutPanel';
 import CustomerWorkspace from './dashboards/CustomerWorkspace';
 import PasswordResetPanel from './auth/PasswordResetPanel';
-import { fetchPublishedProducts, fetchVisibleCategories } from './services/catalog';
+import { fetchLatestArrivals, fetchProduct, fetchPublishedProducts, fetchVisibleCategories } from './services/catalog';
 import { mapCatalogProduct } from './services/catalog';
-import { supabase } from './lib/supabase';
+import { api, unwrapData } from './lib/api';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 
 import { usePreview } from './preview/PreviewProvider';
@@ -31,10 +31,12 @@ function App(){
  const auth=useAuth();
  const preview=usePreview();
  const previewCatalog=usePreviewCatalog();
- const user=preview?.user||auth.user,profile=preview?.user||auth.profile,configured=auth.configured;
+ const user=preview?.user||auth.user,profile=preview?.user||auth.profile,configured=auth.configured,apiConfigured=auth.configured;
  const location=useLocation(),navigate=useNavigate();
  const [cartOpen,setCartOpen]=useState(false),[menuOpen,setMenuOpen]=useState(false),[modal,setModal]=useState(()=>new URLSearchParams(location.search).get('login')==='1'?'account':''),[tone,setTone]=useState('Medium'),[quiz,setQuiz]=useState(0),[kit,setKit]=useState([]),[simShade,setSimShade]=useState('#b24e5e'),[notice,setNotice]=useState('');
- const [baseCatalog,setCatalog]=useState(configured?[]:products),[catalogError,setCatalogError]=useState(''),[shopCategories,setShopCategories]=useState(categories);
+ const [baseCatalog,setCatalog]=useState([]),[catalogError,setCatalogError]=useState(''),[shopCategories,setShopCategories]=useState([]);
+ const [latestCatalog,setLatestCatalog]=useState([]);
+ const [detailCatalog,setDetailCatalog]=useState({}),[detailError,setDetailError]=useState('');
  const [commerceOwner,setCommerceOwner]=useState(''),[commerceError,setCommerceError]=useState('');
  const catalog=preview?[...previewCatalog,...baseCatalog]:baseCatalog;
  const [categoriesOpen,setCategoriesOpen]=useState(false);
@@ -61,45 +63,39 @@ function App(){
  },[]);
  const commerceQueue=useRef(Promise.resolve());
  const mode=profile?.is_active===false?'customer':profile?.role==='vendor'?'vendor':profile?.role==='admin'?'admin':'customer';
- useEffect(()=>{if(!configured)return;let active=true;Promise.all([fetchPublishedProducts(),fetchVisibleCategories()]).then(([productResult,categoryResult])=>{if(!active)return;if(productResult.error){setCatalogError(productResult.error.message);setCatalog([]);}else{setCatalog(productResult.data);setCatalogError('');}if(!categoryResult.error)setShopCategories(categoryResult.data);});return()=>{active=false;};},[configured]);
+ useEffect(()=>{let active=true;Promise.all([fetchPublishedProducts(),fetchVisibleCategories(),fetchLatestArrivals(8)]).then(([productResult,categoryResult,arrivals])=>{if(!active)return;if(productResult.error){setCatalogError(productResult.error.message);setCatalog([]);}else{setCatalog(productResult.data||[]);setCatalogError('');}if(categoryResult.error)setCatalogError(current=>current||categoryResult.error.message);else setShopCategories(categoryResult.data||[]);if(!arrivals.error)setLatestCatalog(arrivals.data||[]);});return()=>{active=false;};},[apiConfigured]);
  useEffect(()=>{
   if(!configured||!user){setCommerceOwner('');return;}
   let active=true;
   const restore=async()=>{
-   const [{data:cartRow,error:cartError},{data:saved,error:wishError}]=await Promise.all([
-    supabase.from('carts').select('id').eq('user_id',user.id).maybeSingle(),
-    supabase.from('wishlists').select('product_id').eq('user_id',user.id),
-   ]);
-   if(!active)return;
-   if(cartError||wishError){setCommerceError(cartError?.message||wishError?.message||'Could not load your saved shopping data.');return;}
-   let restored=[];
-   if(cartRow){const {data:items,error:itemError}=await supabase.from('cart_items').select('quantity,product:products(id,name,price,sale_price,rating,review_count,is_featured,brands(name),categories(name),product_images(storage_path,display_order),product_variants(size,color,color_hex,is_active),cart_variant:product_variants!cart_items_variant_id_fkey(size,color,color_hex))').eq('cart_id',cartRow.id);
-    if(itemError){setCommerceError(itemError.message);return;}
-    restored=(items||[]).filter(item=>item.product).map(item=>({...mapCatalogProduct(item.product),shade:item.cart_variant?[item.cart_variant.color,item.cart_variant.size].filter(Boolean).join(' · '):mapCatalogProduct(item.product).shade,qty:item.quantity}));
-   }
-   dispatch(replaceCart(restored));dispatch(replaceWishlist((saved||[]).map(row=>row.product_id)));setCommerceError('');setCommerceOwner(user.id);
+   try{
+    const guestItems=cart.filter(item=>!item.remoteItemId).map(item=>({product_id:item.id,quantity:item.qty}));
+    if(guestItems.length){const merged=await api('/cart/merge',{method:'POST',body:{items:guestItems}});const warnings=merged?.data?.warnings;if(warnings?.length)setCommerceError(warnings.join(' '));}
+    const [cartResult,wishlistResult]=await Promise.all([api('/cart'),api('/wishlist/ids')]);
+    if(!active)return;
+    const cartData=unwrapData(cartResult)||{};
+    const restored=(cartData.items||[]).map(item=>{const product=item.product||item;return {...mapCatalogProduct(product),remoteItemId:item.id,qty:Number(item.quantity||1)};});
+    const wishData=unwrapData(wishlistResult)||[];
+    dispatch(replaceCart(restored));dispatch(replaceWishlist(wishData.map(row=>typeof row==='object'?row.id:row)));setCommerceError('');setCommerceOwner(user.id);
+   }catch(error){if(active)setCommerceError(error.message||'Could not load your saved shopping data.');}
   };
   restore();return()=>{active=false;};
  },[configured,user?.id,dispatch]);
  useEffect(()=>{
   if(!configured||!user||commerceOwner!==user.id)return;
-  const timer=window.setTimeout(()=>{
-   commerceQueue.current=commerceQueue.current.then(async()=>{
-    const {data:cartRow,error:cartError}=await supabase.from('carts').upsert({user_id:user.id,updated_at:new Date().toISOString()},{onConflict:'user_id'}).select('id').single();
-    if(cartError)throw cartError;
-    const {error:clearError}=await supabase.from('cart_items').delete().eq('cart_id',cartRow.id);
-    if(clearError)throw clearError;
-    const isUuid=value=>typeof value==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-    const persistedCart=cart.filter(item=>isUuid(item.id)).map(item=>({cart_id:cartRow.id,product_id:item.id,quantity:item.qty}));
-    if(persistedCart.length){const {error}=await supabase.from('cart_items').insert(persistedCart);if(error)throw error;}
-    const {error:wipeError}=await supabase.from('wishlists').delete().eq('user_id',user.id);
-    if(wipeError)throw wipeError;
-    const persistedWish=wish.filter(isUuid).map(product_id=>({user_id:user.id,product_id}));
-    if(persistedWish.length){const {error}=await supabase.from('wishlists').insert(persistedWish);if(error)throw error;}
-    setCommerceError('');
-   }).catch(error=>setCommerceError(error.message||'Could not save your shopping data.'));
-  },350);
-  return()=>window.clearTimeout(timer);
+  commerceQueue.current=commerceQueue.current.then(async()=>{
+   const currentCart=unwrapData(await api('/cart'))||{};
+   const remote=currentCart.items||[];
+   const localById=new Map(cart.map(item=>[String(item.id),item]));
+   for(const item of remote){const productId=String(item.product_id||item.product?.id);const local=localById.get(productId);if(!local){await api(`/cart/items/${item.id}`,{method:'DELETE'});continue;}if(Number(item.quantity)!==Number(local.qty))await api(`/cart/items/${item.id}`,{method:'PUT',body:{quantity:local.qty}});}
+   const remoteIds=new Set(remote.map(item=>String(item.product_id||item.product?.id)));
+   for(const item of cart)if(!remoteIds.has(String(item.id)))await api('/cart/items',{method:'POST',body:{product_id:item.id,quantity:item.qty}});
+   const remoteWish=(unwrapData(await api('/wishlist/ids'))||[]).map(row=>String(typeof row==='object'?row.id:row));
+   const localWish=wish.map(String);
+   for(const id of remoteWish)if(!localWish.includes(id))await api(`/wishlist/${id}`,{method:'DELETE'});
+   for(const id of localWish)if(!remoteWish.includes(id))await api('/wishlist',{method:'POST',body:{product_id:id}});
+   setCommerceError('');
+  }).catch(error=>setCommerceError(error.message||'Could not save your shopping data.'));
  },[configured,user?.id,commerceOwner,cart,wish]);
  const count=cart.reduce((n,x)=>n+x.qty,0),total=cart.reduce((n,x)=>n+x.price*x.qty,0);
  const brands=[...new Set(catalog.map(item=>item.brand))].sort();
@@ -125,7 +121,8 @@ function App(){
  const workspacePath=mode==='customer'?'/account':'/'+mode;
  const openCheckout=()=>{setCartOpen(false);setModal('checkout');};
  const added=(p)=>{if(p.stock===0)return;dispatch(addToCart(p));setNotice(p.name+' added to your bag');setTimeout(()=>setNotice(''),2100);};
- const productCard=(p)=> <article className="product-card" key={p.id}><div className="product-image" ><button className="product-open" aria-label={'View '+p.name} onClick={()=>setModal('product-'+p.id)}><img src={productImage(p)} alt={p.name}/></button>{p.tag&&<span className="tag">{p.tag}</span>}<button className={'heart '+(wish.includes(p.id)?'liked':'')} aria-label="Add to wishlist" onClick={e=>{e.stopPropagation();dispatch(toggleWishlist(p.id));}}><Heart size={18} fill={wish.includes(p.id)?'currentColor':'none'}/></button><button className="quick-add" onClick={e=>{e.stopPropagation();if(preview&&(p.sizes||p.colors))setModal('product-'+p.id);else added(p)}}>Quick add <Plus size={14}/></button></div><div className="product-meta"><span>{p.brand}</span><span className="rating"><Star size={12} fill="currentColor"/> {p.rating}</span></div><h3>{p.name}</h3><div className="product-detail"><span className="shade-dot" style={{background:p.color}}/>{p.shade}<span className="price">${p.price}{p.old&&<del>${p.old}</del>}</span></div></article>;
+ const openProduct=async product=>{setDetailError('');setModal('product-'+product.id);if(!product.slug)return;try{const detail=await fetchProduct(product.slug);setDetailCatalog(current=>({...current,[product.id]:detail}));}catch(failure){setDetailError(failure.message);}};
+ const productCard=(p)=> <article className="product-card" key={p.id}><div className="product-image" ><button className="product-open" aria-label={'View '+p.name} onClick={()=>openProduct(p)}><img src={productImage(p)} alt={p.name}/></button>{p.tag&&<span className="tag">{p.tag}</span>}<button className={'heart '+(wish.includes(p.id)?'liked':'')} aria-label="Add to wishlist" onClick={e=>{e.stopPropagation();dispatch(toggleWishlist(p.id));}}><Heart size={18} fill={wish.includes(p.id)?'currentColor':'none'}/></button><button className="quick-add" onClick={e=>{e.stopPropagation();if(p.sizes||p.colors)openProduct(p);else added(p)}}>Quick add <Plus size={14}/></button></div><div className="product-meta"><span>{p.brand}</span><span className="rating"><Star size={12} fill="currentColor"/> {p.rating}</span></div><h3>{p.name}</h3><div className="product-detail"><span className="shade-dot" style={{background:p.color}}/>{p.shade}<span className="price">${p.price}{p.old&&<del>${p.old}</del>}</span></div></article>;
  const sectionHeading=(eyebrow,title,sub)=> <div className="section-heading"><div><span className="eyebrow">{eyebrow}</span><h2>{title}</h2>{sub&&<p>{sub}</p>}</div><button className="text-link" onClick={()=>goCategory('All')}>Shop all <ArrowRight size={15}/></button></div>;
  const route=location.pathname.replace(/\/$/,'')||'/';
  if(route==='/reset-password')return <div className="standalone-workspace"><header className="standalone-header"><a href={import.meta.env.BASE_URL} className="wordmark">CHROMA<span>✳</span></a></header><PasswordResetPanel onDone={()=>navigate('/')}/></div>;
@@ -133,7 +130,7 @@ function App(){
   const requiredRole=route==='/account'?'customer':route.slice(1);
   const allowed=Boolean(user&&profile?.is_active!==false&&profile?.role===requiredRole);
   return <div className="standalone-workspace">
-   <header className="standalone-header"><Link to="/" className="wordmark">CHROMA<span>✳</span></Link><div className="workspace-actions">{user&&!preview&&<button className="button button-outline" onClick={async()=>{const {error}=await supabase.auth.signOut();if(error)setNotice(error.message);else navigate('/');}}>Sign out</button>}<Link className="button button-outline" to="/">Return to shop</Link></div></header>
+   <header className="standalone-header"><Link to="/" className="wordmark">CHROMA<span>✳</span></Link><div className="workspace-actions">{user&&!preview&&<button className="button button-outline" onClick={async()=>{try{await auth.logout();navigate('/');}catch(error){setNotice(error.message);}}}>Sign out</button>}<Link className="button button-outline" to="/">Return to shop</Link></div></header>
    {notice&&<p role="status">{notice}</p>}
    {auth.loading?<p className="route-gate" role="status">Loading account…</p>:!user?<section className="route-gate"><AuthPanel audience={requiredRole} onDone={()=>{}}/></section>
    :route==='/vendor'&&preview&&!allowed?<div className="route-gate"><PreviewVendorApplication onWorkspace={()=>navigate('/vendor')}/></div>
@@ -153,7 +150,7 @@ function App(){
    <section className="hero"><div className="hero-copy"><div className="hero-kicker"><span className="sparkle">✳</span> THE BEAUTY YOU, UNFILTERED</div><h1>Makeup that<br/>makes <em>you</em> feel<br/><span>like you.</span></h1><p>Good-for-you formulas, feel-good colour, and all the little things that make getting ready your favourite part.</p><div className="hero-buttons"><button className="button button-dark" onClick={()=>goCategory('All')}>Shop the edit <ArrowRight size={16}/></button><button className="button button-outline" onClick={()=>setModal('shade')}>Find your shade <Sparkles size={15}/></button></div><div className="hero-note"><div className="avatar-stack"><span>J</span><span>M</span><span>A</span></div><div><b>Loved by 20,000+ beauty people</b><small>Real skin. Real reviews. Really good makeup.</small></div></div></div><div className="hero-visual"><img src={imageUrl('photo-1529139574466-a303027c1d8b',1200)} alt="Beauty campaign portrait"/><div className="hero-image-wash"/><div className="hero-sticker">YOUR<br/><b>COLOUR</b><br/>YOUR RULES <span>↗</span></div><div className="hero-caption"><span>THE COLOUR PLAY EDIT</span><b>Spring '25 — Volume 03</b></div><div className="float-card"><div className="float-swatch"><span style={{background:'#9e4b5c'}}/><span style={{background:'#d4878c'}}/><span style={{background:'#d9aa79'}}/></div><div><b>Your new everyday</b><small>The soft glam edit <ArrowRight size={11}/></small></div><span className="float-card-arrow"><ArrowUpRight size={15}/></span></div><div className="hero-number">01<span> / 04</span></div></div></section>
    <div className="trust-row"><span>✦ GOOD-FOR-YOU FORMULAS</span><span>✦ 100% CRUELTY-FREE</span><span>✦ BEAUTY FOR EVERY SHADE</span><span>✦ SMALL BRANDS, BIG LOVE</span></div>
    <section className="category-section wrap">{sectionHeading('BEAUTY, STYLE & LITTLE JOYS','What are we feeling today?','From your favourite lipstick to the shoes you’ll live in. Find your kind of good.') }<div className="category-grid">{shopCategories.map((c,i)=><button key={c.id||c.name} className="category-tile" style={{'--tile':c.color}} onClick={()=>goCategory(c.name)}><span className="category-art"><span className="category-symbol">{c.icon}</span><span className="category-index">{String(i+1).padStart(2,'0')}</span></span><span className="category-title">{c.name}<ArrowUpRight size={15}/></span></button>)}</div></section>
-   <section className="trending-section wrap">{sectionHeading('THE ONES YOU KEEP HEARING ABOUT','Currently crushing on','Beauty staples, wardrobe favourites, and the little things that make a look yours.')}<div className="product-grid">{catalog.slice(0,4).map(productCard)}</div></section>
+   <section className="trending-section wrap">{sectionHeading('THE ONES YOU KEEP HEARING ABOUT','Currently crushing on','Beauty staples, wardrobe favourites, and the little things that make a look yours.')}<div className="product-grid">{latestCatalog.slice(0,4).map(productCard)}</div></section>
    <section className="shade-banner wrap"><div className="shade-copy"><span className="eyebrow">A MATCH MADE IN MAKEUP</span><h2>Foundation should<br/>feel like <em>you.</em></h2><p>More than 40 shades. Zero guesswork. Find the one that looks like your skin on its very best day.</p><button className="button button-dark" onClick={()=>setModal('shade')}>Find my foundation <ArrowRight size={16}/></button><button className="simulator-link" onClick={()=>setModal('simulator')}>Or try a look on virtually <Sparkles size={13}/></button><div className="shade-proof"><span>✳</span> 40+ shades · undertone matched · made for real skin</div></div><div className="shade-visual"><img src={imageUrl('photo-1616683693504-3ea7e9ad6fec',950)} alt="Foundation and beauty products"/><div className="shade-note"><span className="eyebrow">YOUR SHADE, YOUR STORY</span><b>Skin first.<br/><i>Everything else second.</i></b><div className="tone-dots"><i/><i/><i/><i/><i/><i/><i/><i/><i/></div></div></div></section>
    <section className="kit-section wrap"><div className="kit-intro"><span className="eyebrow">THE ROUTINE, BUT MAKE IT YOURS</span><h2>Your bag.<br/><em>Your rules.</em></h2><p>Build a little kit of the things you actually use. Mix, match, make it yours.</p><button className="button button-dark" onClick={()=>setModal('kit')}>Build your kit <ArrowRight size={16}/></button><div className="kit-counter"><b>{kit.length||0}</b> goodies in your edit <span>—</span> <button onClick={()=>setModal('kit')}>Start picking</button></div></div><div className="kit-products">{catalog.slice(0,3).map((p,i)=><div className={'kit-item kit-item-'+i} key={p.id}><img src={productImage(p,550)} alt={p.name}/><span className="kit-item-name">{p.name} <b>${p.price}</b></span><button aria-label="Add to your kit" onClick={()=>setKit(a=>a.includes(p.id)?a:[...a,p.id])}>{kit.includes(p.id)?<Check size={15}/>:<Plus size={15}/>}</button></div>)}</div></section>
    <section className="style-edit wrap"><div className="style-edit-photo"><img src={imageUrl('photo-1483985988355-763728e1935b',950)} alt="A curated seasonal clothing edit"/><span>THE EVERYDAY<br/><b>STYLE EDIT</b></span></div><div className="style-edit-copy"><span className="eyebrow">GET DRESSED, FEEL LIKE YOU</span><h2>Good outfits.<br/><em>Good days.</em></h2><p>Easy layers, favourite fits, and shoes made for wherever the day takes you. Meet your new wear-on-repeat pieces.</p><button className="button button-dark" onClick={()=>goCategory('Clothing')}>Shop clothing <ArrowRight size={15}/></button><button className="text-link" onClick={()=>goCategory('Footwear')}>And the shoes to go with it <ArrowRight size={14}/></button><div className="style-tags"><span>THOUGHTFUL LABELS</span><span>EVERYDAY FITS</span><span>MADE TO MOVE</span></div></div><div className="style-products">{catalog.filter(p=>['Clothing','Footwear'].includes(p.category)).slice(0,2).map(productCard)}</div></section>
@@ -172,7 +169,7 @@ function App(){
    {modal==='kit'&&<><span className="eyebrow">YOUR PERSONAL BEAUTY EDIT</span><h2>Make it <em>your own.</em></h2><p className="modal-lede">Tap the plus to add a little something to your kit. {kit.length} picked so far.</p><div className="kit-picker">{catalog.slice(0,6).map(p=><button key={p.id} className={kit.includes(p.id)?'picked':''} onClick={()=>setKit(a=>a.includes(p.id)?a.filter(x=>x!==p.id):[...a,p.id])}><img src={productImage(p,180)} alt=""/><span><b>{p.name}</b><small>{p.brand} · ${p.price}</small></span>{kit.includes(p.id)?<Check size={17}/>:<Plus size={17}/>}</button>)}</div><button className="button button-dark modal-primary" onClick={()=>{kit.forEach(id=>{const p=catalog.find(x=>x.id===id);if(p)dispatch(addToCart(p));});setModal('');setCartOpen(true)}}>Add my edit to bag <ArrowRight size={15}/></button></>}
    {modal==='simulator'&&<><span className="eyebrow">THE VIRTUAL VANITY · A LITTLE PLAYTIME</span><h2>Try on a <em>feeling.</em></h2><p className="modal-lede">Pick a lip shade and a look. Your virtual makeup preview updates as you play.</p><div className="simulator-preview"><img src={imageUrl('photo-1534528741775-53994a69daeb',650)} alt="Virtual makeup preview"/><span className="sim-lip" style={{background:simShade}}/><span className="sim-look-label">LIVE LOOK PREVIEW</span></div><div className="simulator-options"><span>YOUR LIP SHADE</span><div className="lip-swatches">{['#9e4b5c','#c06d76','#d99b84','#7f3545','#c69b75','#8c627b'].map(c=><button key={c} style={{background:c,outline:simShade===c?'2px solid #342c28':'none'}} onClick={()=>setSimShade(c)}/>)}</div><span>MAKEUP MOOD</span><div className="sim-moods"><button onClick={e=>e.currentTarget.classList.toggle('mood-active')}>Soft glow</button><button onClick={e=>e.currentTarget.classList.toggle('mood-active')}>Rosy flush</button><button onClick={e=>e.currentTarget.classList.toggle('mood-active')}>Bold lip</button></div></div><button className="button button-dark modal-primary" onClick={()=>{setModal('');goCategory('Lips')}}>Shop this look <ArrowRight size={15}/></button></>}
    {modal==='wishlist'&&<><span className="eyebrow">LITTLE THINGS YOU LOVE</span><h2>Your saved <em>things.</em></h2><div className="saved-grid">{catalog.filter(p=>wish.includes(p.id)).map(productCard)}</div>{wish.length===0&&<p className="modal-lede">Nothing saved just yet. Tap the little heart on anything you love.</p>}<button className="button button-dark modal-primary" onClick={()=>setModal('')}>Keep looking <ArrowRight size={15}/></button></>}
-   {modal.startsWith('product-')&&(()=>{const p=catalog.find(x=>String(x.id)===modal.slice(8));return p&&<ProductDetails key={p.id} product={p} preview={preview} saved={wish.includes(p.id)} toggleSaved={()=>dispatch(toggleWishlist(p.id))} add={item=>{added(item);setModal('');}}/>})()}
+   {modal.startsWith('product-')&&(()=>{const p=catalog.find(x=>String(x.id)===modal.slice(8))||detailCatalog[modal.slice(8)];const detail=detailCatalog[modal.slice(8)]||p;return p?<>{detailError&&<p className="data-error" role="alert">{detailError}</p>}<ProductDetails key={detail.id} product={detail} saved={wish.includes(p.id)} toggleSaved={()=>dispatch(toggleWishlist(p.id))} onSelect={openProduct} add={item=>{added(item);setModal('');}}/></>:<p className="workspace-empty">Product details unavailable.</p>})()}
    {modal==='account'&&<AuthPanel audience={requestedRole==='/admin'?'admin':requestedRole==='/vendor'?'vendor':'customer'} onDone={()=>{setModal('');if(['/account','/vendor','/admin'].includes(requestedRole))navigate(requestedRole);}} onDashboard={()=>{setModal('');navigate(workspacePath);}}/>}
    {modal==='customer-dashboard'&&user?.id&&<CustomerWorkspace onClose={()=>setModal('')}/>}
    {modal==='checkout'&&(preview?<PreviewCheckout cart={cart} onComplete={closeModal} onOrders={()=>{closeModal();navigate('/account?tab=Orders');}}/>:<CheckoutPanel cart={cart} onComplete={closeModal}/>)}

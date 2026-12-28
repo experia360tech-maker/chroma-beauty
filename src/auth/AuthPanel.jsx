@@ -1,19 +1,15 @@
 import React, { useState } from 'react';
 import { ArrowRight, LogOut } from 'lucide-react';
 import { useAuth } from './AuthProvider';
-import { supabase } from '../lib/supabase';
-import { usePreview } from '../preview/PreviewProvider';
 
 export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin', audience = 'customer' }) {
   const auth = useAuth();
-  const preview = usePreview();
-  const user = preview?.user || auth.user;
-  const profile = preview?.user || auth.profile;
+  const user = auth.user;
+  const profile = auth.profile;
   const [mode, setMode] = useState(initialMode);
   const [visible, setVisible] = useState(false);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState('');
-  const [identity, setIdentity] = useState('');
   const [error, setError] = useState('');
 
   function changeMode(next) {
@@ -36,39 +32,23 @@ export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin',
     setBusy(true);
     try {
       if (mode === 'signup') {
-        if (preview) {
-          if (preview.customers.some(item => item.email.toLowerCase() === email || item.phone === phone) || email === 'admin@example.test') {
-            throw new Error('That email or mobile number is already registered in this preview.');
-          }
-          preview.save('customers', { full_name: fields.full_name.trim(), email, phone, password: fields.password, is_active: true });
-        } else {
-          const { error: failure } = await supabase.auth.signUp({ email, password: fields.password, options: { data: { full_name: fields.full_name, phone } } });
-          if (failure) throw failure;
-        }
+        const names=fields.full_name.trim().split(/\s+/);
+        await auth.register({first_name:names.shift(),last_name:names.join(' '),email,phone,password:fields.password,password_confirmation:fields.confirm});
         changeMode('registered');
       } else if (mode === 'reset') {
-        if (preview) {
-          setIdentity(email);
-          changeMode('new-password');
-        } else {
-          const { error: failure } = await supabase.auth.resetPasswordForEmail(email, { redirectTo: new URL(import.meta.env.BASE_URL+'reset-password',window.location.origin).href });
-          if (failure) throw failure;
-          setMessage('If this address is registered, a reset link will arrive by email.');
-        }
+        await auth.forgotPassword(email);
+        setMessage('If this address is registered, a reset link will arrive by email.');
       } else if (mode === 'new-password') {
-        const account = preview.customers.find(item => item.email === identity);
-        if (!account) throw new Error('No matching preview account.');
-        preview.save('customers', { id: account.id, password: fields.password });
+        const params=new URLSearchParams(window.location.search);
+        const resetEmail=params.get('email')||email;
+        const resetToken=params.get('token');
+        if(!resetToken||!resetEmail)throw new Error('Open the password reset link from your email to verify the request.');
+        await auth.resetPassword({token:resetToken,email:resetEmail,password:fields.password,password_confirmation:fields.confirm});
         changeMode('signin');
-        setMessage('Preview password updated.');
+        setMessage('Your password has been reset. Sign in with the new password.');
       } else {
-        if (preview) {
-          const failure = preview.signIn(fields.identity, fields.password);
-          if (failure) throw new Error(failure);
-        } else {
-          const { error: failure } = await supabase.auth.signInWithPassword({ email, password: fields.password });
-          if (failure) throw failure;
-        }
+        const panel=audience==='vendor'?'vendor':audience==='admin'?'admin':'website';
+        await auth.login(email,fields.password,panel);
         onDone?.();
       }
     } catch (failure) {
@@ -79,17 +59,13 @@ export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin',
   }
 
   async function logout() {
-    if (preview) preview.signOut();
-    else {
-      const { error: failure } = await supabase.auth.signOut();
-      if (failure) { setError(failure.message); return; }
-    }
+    try{await auth.logout();}catch(failure){setError(failure.message);return;}
     setMessage('You are signed out.');
   }
 
-  if (!auth.configured && !preview) return <div className="auth-panel"><p className="modal-lede">Authentication is not connected. You can exercise the account screens in the local preview.</p><a className="button button-dark" href={import.meta.env.BASE_URL+'?preview=1'}>Open frontend preview</a></div>;
+  if (!auth.configured) return <div className="auth-panel"><p className="data-error">Marketplace API is not configured. Set VITE_API_URL and rebuild the site.</p></div>;
   if (user && mode !== 'registered') return <div className="auth-panel"><h3>{profile?.full_name || user.email}</h3><p>{user.email}</p>{onDashboard && <button className="button button-outline modal-primary" onClick={onDashboard}>Open dashboard <ArrowRight size={15}/></button>}<button className="button button-dark modal-primary" onClick={logout}>Sign out <LogOut size={15}/></button>{error&&<p role="alert">{error}</p>}</div>;
-  if (mode === 'registered') return <div className="auth-panel"><h3>Registration complete</h3><p role="status">{preview?'Your preview account is ready.':'Check your inbox to confirm your email address.'}</p><button className="button button-dark" onClick={() => user ? onDone?.() : changeMode('signin')}>{user?'Continue':'Continue to sign in'}</button></div>;
+  if (mode === 'registered') return <div className="auth-panel"><h3>Registration complete</h3><p role="status">Check your inbox to confirm your email address.</p><button className="button button-dark" onClick={() => user ? onDone?.() : changeMode('signin')}>{user?'Continue':'Continue to sign in'}</button></div>;
 
   const passwordMode = mode !== 'reset';
   const confirm = mode === 'signup' || mode === 'new-password';
@@ -97,18 +73,15 @@ export default function AuthPanel({ onDone, onDashboard, initialMode = 'signin',
 
   return <div className="auth-panel">
     <span className="eyebrow">CHROMA BEAUTY ACCOUNT</span><h3>{title}</h3>
-    {preview && <p className="modal-lede">{audience==='admin'?'Preview credentials: admin@example.test / Preview123!':'Use sample details in this preview.'}</p>}
     <form key={mode} onSubmit={submit}>
       {mode==='signup' && <label>Full name<input name="full_name" autoComplete="name" maxLength={100} required/></label>}
-      {mode==='signin' && preview
-        ? <label>Email or mobile number<input name="identity" autoComplete="username" required/></label>
-        : mode!=='new-password' && <label>Email<input name="email" type="email" autoComplete="email" required/></label>}
+      {mode!=='new-password' && <label>Email<input name="email" type="email" autoComplete="email" required/></label>}
       {mode==='signup' && <label>Mobile number<input name="phone" type="tel" autoComplete="tel" pattern="[0-9]{7,15}" required/></label>}
       {passwordMode && <label>Password<input name="password" type={visible?'text':'password'} autoComplete={confirm?'new-password':'current-password'} minLength={8} required/></label>}
       {confirm && <label>Confirm password<input name="confirm" type={visible?'text':'password'} autoComplete="new-password" minLength={8} required/></label>}
       {passwordMode && <label className="check-label"><input type="checkbox" checked={visible} onChange={event=>setVisible(event.target.checked)}/>Show passwords</label>}
       {mode==='signup' && <label className="check-label"><input type="checkbox" required/>I accept the terms and conditions.</label>}
-      <button className="button button-dark modal-primary" disabled={busy}>{busy?'Please wait…':{ signin:'Sign in', signup:'Create account', reset: preview?'Continue to reset':'Send reset link', 'new-password':'Update password' }[mode]} <ArrowRight size={15}/></button>
+      <button className="button button-dark modal-primary" disabled={busy}>{busy?'Please wait…':{ signin:'Sign in', signup:'Create account', reset:'Send reset link', 'new-password':'Update password' }[mode]} <ArrowRight size={15}/></button>
     </form>
     {message&&<p className="auth-message" role="status">{message}</p>}
     {error&&<p className="data-error" role="alert">{error}</p>}
