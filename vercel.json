@@ -1,4 +1,8 @@
 {
+  "headers": [
+    { "source": "/assets/(.*)", "headers": [{ "key": "Cache-Control", "value": "public, max-age=31536000, immutable" }] },
+    { "source": "/index.html", "headers": [{ "key": "Cache-Control", "value": "no-cache, must-revalidate" }] }
+  ],
   "rewrites": [
     { "source": "/api/v1/:path*", "destination": "https://chroma-beauty-api.onrender.com/api/v1/:path*" },
     { "source": "/(.*)", "destination": "/index.html" }

@@ -41,6 +41,15 @@ export async function fetchPublishedProducts(params={}) {
   catch(error){return {data:null,error};}
 }
 
+export async function fetchPublishedProductPage(page=1,perPage=24) {
+  if(!isApiConfigured)return {data:null,meta:null,error:new Error('Marketplace API is not configured.')};
+  try{
+    const response=await api(`/products?${new URLSearchParams({per_page:String(perPage),page:String(page)})}`,{auth:false});
+    const rows=Array.isArray(response?.data)?response.data:Array.isArray(response)?response:[];
+    return {data:rows.map(mapCatalogProduct),meta:response?.meta||{total:response?.total,last_page:response?.last_page,current_page:response?.current_page},error:null};
+  }catch(error){return {data:null,meta:null,error};}
+}
+
 function flattenCategories(tree,depth=0,result=[]) {
   for(const category of list(tree)){
     result.push({...category,depth});

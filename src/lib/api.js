@@ -19,9 +19,11 @@ let cacheEpoch=0;
 const memoryCache=new Map();
 const inFlight=new Map();
 const PUBLIC_CACHE_PREFIX='cromafs-api-cache-v1:';
-const PUBLIC_CACHE_TTL=90_000;
-const PRIVATE_CACHE_TTL=15_000;
+const MINUTE=60_000;
 const MAX_MEMORY_ENTRIES=120;
+const MAX_SESSION_ENTRIES=24;
+const configuredTtl=(value,fallback)=>{const parsed=Number(value);return Number.isFinite(parsed)&&parsed>0?parsed:fallback;};
+const CACHE_TTL={catalog:configuredTtl(import.meta.env.VITE_CACHE_CATALOG_TTL_MS,5*MINUTE),product:configuredTtl(import.meta.env.VITE_CACHE_PRODUCT_TTL_MS,3*MINUTE),taxonomy:configuredTtl(import.meta.env.VITE_CACHE_TAXONOMY_TTL_MS,30*MINUTE),dashboard:configuredTtl(import.meta.env.VITE_CACHE_DASHBOARD_TTL_MS,45_000),reviews:configuredTtl(import.meta.env.VITE_CACHE_REVIEWS_TTL_MS,2*MINUTE)};
 
 function cloneJson(value) {
   if(value===undefined||value===null)return value;
@@ -59,8 +61,18 @@ function readSessionCache(key) {
   }
 }
 
-function writeSessionCache(key,value) {
-  try { sessionStorage.setItem(key,JSON.stringify({expiresAt:Date.now()+PUBLIC_CACHE_TTL,value})); }
+function writeSessionCache(key,value,ttl) {
+  try {
+    sessionStorage.setItem(key,JSON.stringify({createdAt:Date.now(),expiresAt:Date.now()+ttl,value}));
+    const entries=[];
+    for(let index=0;index<sessionStorage.length;index++){
+      const candidateKey=sessionStorage.key(index);
+      if(!candidateKey?.startsWith(PUBLIC_CACHE_PREFIX))continue;
+      try{entries.push({key:candidateKey,createdAt:JSON.parse(sessionStorage.getItem(candidateKey)||'{}').createdAt||0});}catch{sessionStorage.removeItem(candidateKey);}
+    }
+    entries.sort((a,b)=>a.createdAt-b.createdAt);
+    while(entries.length>MAX_SESSION_ENTRIES)sessionStorage.removeItem(entries.shift().key);
+  }
   catch { /* Storage quota or browser privacy settings: memory cache still works. */ }
 }
 
@@ -86,6 +98,21 @@ function isPersistablePublicRequest(path,auth,file) {
   return !auth&&!file&&/^\/api\/v1\/(?:products(?:\/|\?|$)|categories(?:\/|\?|$)|latest-arrivals(?:\/|\?|$)|brands(?:\/|\?|$))/.test(path);
 }
 
+function cacheTtl(path,auth,file) {
+  if(file)return 0;
+  const url=new URL(path,globalThis.location?.origin||'http://localhost');
+  const route=url.pathname.replace(/^\/api\/v1/,'');
+  if(!auth&&/^\/categories(?:\/|$)/.test(route))return CACHE_TTL.taxonomy;
+  if(!auth&&/^\/brands(?:\/|$)/.test(route))return CACHE_TTL.taxonomy;
+  if(!auth&&/^\/latest-arrivals(?:\/|$)/.test(route))return CACHE_TTL.catalog;
+  if(!auth&&/^\/products\/[^/]+\/reviews(?:\/|$)/.test(route))return CACHE_TTL.reviews;
+  if(!auth&&/^\/products\/[^/]+\/recommendations(?:\/|$)/.test(route))return CACHE_TTL.catalog;
+  if(!auth&&/^\/products\/[^/]+$/.test(route))return CACHE_TTL.product;
+  if(!auth&&/^\/products(?:\/|$)/.test(route))return CACHE_TTL.catalog;
+  if(auth&&/^\/(?:admin|vendor)\/dashboard(?:\/|$)/.test(route))return CACHE_TTL.dashboard;
+  return 0;
+}
+
 export function setApiSession(nextToken, panel) {
   const next=nextToken||undefined;
   const nextPanel=next?panel:undefined;
@@ -106,7 +133,10 @@ export async function api(path, { method='GET', body, auth=true, file=false, hea
   if (!isApiConfigured) throw new Error('API is not configured. Set VITE_API_URL in the build environment.');
   const requestUrl=`${apiBase}${path.startsWith('/')?path:`/${path}`}`;
   const requestMethod=method.toUpperCase();
-  const canCache=requestMethod==='GET'&&!file;
+  const canRead=requestMethod==='GET'&&!file;
+  const ttl=canRead?cacheTtl(requestUrl,auth,file):0;
+  const canCache=canRead&&ttl>0;
+  const canDeduplicate=canRead;
   const persistPublic=isPersistablePublicRequest(requestUrl,auth,file);
   const cacheKey=`${persistPublic?'public':`private:${sessionVersion}`}:${configuredUrl||''}:${requestUrl}`;
   const sessionKey=`${PUBLIC_CACHE_PREFIX}${encodeURIComponent(`${configuredUrl||''}:${requestUrl}`)}`;
@@ -118,8 +148,8 @@ export async function api(path, { method='GET', body, auth=true, file=false, hea
       const persisted=readSessionCache(sessionKey);
       if(persisted!==undefined){remember(cacheKey,persisted,PUBLIC_CACHE_TTL);return cloneJson(persisted);}
     }
-    if(inFlight.has(cacheKey))return cloneJson(await inFlight.get(cacheKey));
   }
+  if(canDeduplicate&&inFlight.has(cacheKey))return cloneJson(await inFlight.get(cacheKey));
   const request=(async()=>{
   const headers={Accept:'application/json',...tunnelHeaders,...extraHeaders};
   if(auth&&token)headers.Authorization=`Bearer ${token}`;
@@ -136,19 +166,19 @@ export async function api(path, { method='GET', body, auth=true, file=false, hea
   if(!response.ok){
     if(response.status===401&&auth){setApiSession(null);window.dispatchEvent(new Event('marketplace:unauthorized'));}
     const error=Object.assign(new Error(result?.message||response.statusText||'API request failed'),{status:response.status,fields:result?.errors||{}});
+    if(Object.keys(error.fields).length)window.dispatchEvent(new CustomEvent('marketplace:validation-error',{detail:{fields:error.fields}}));
     throw error;
   }
   if(requestMethod!=='GET')clearApiCache();
   else if(canCache&&requestEpoch===cacheEpoch){
-    const ttl=persistPublic?PUBLIC_CACHE_TTL:PRIVATE_CACHE_TTL;
     remember(cacheKey,result,ttl);
-    if(persistPublic)writeSessionCache(sessionKey,result);
+    if(persistPublic)writeSessionCache(sessionKey,result,ttl);
   }
   return result;
   })();
-  if(canCache)inFlight.set(cacheKey,request);
+  if(canDeduplicate)inFlight.set(cacheKey,request);
   try { return await request; }
-  finally { if(canCache&&inFlight.get(cacheKey)===request)inFlight.delete(cacheKey); }
+  finally { if(canDeduplicate&&inFlight.get(cacheKey)===request)inFlight.delete(cacheKey); }
 }
 
 export function unwrapData(result) { return result&&Object.hasOwn(result,'data')?result.data:result; }

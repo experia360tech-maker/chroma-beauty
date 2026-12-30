@@ -6,4 +6,4 @@ const wishlist = createSlice({name:'wishlist',initialState:read('chroma-wishlist
 const filters = createSlice({name:'filters',initialState:{category:'All',sort:'Featured',query:''},reducers:{setCategory(s,{payload}){s.category=payload;},setSort(s,{payload}){s.sort=payload;},setQuery(s,{payload}){s.query=payload;}}});
 export const {addToCart,removeFromCart,changeQty,replaceCart,clearCart}=cart.actions; export const {toggleWishlist,replaceWishlist}=wishlist.actions; export const {setCategory,setSort,setQuery}=filters.actions;
 export const store=configureStore({reducer:{cart:cart.reducer,wishlist:wishlist.reducer,filters:filters.reducer}});
-store.subscribe(()=>{const s=store.getState();localStorage.setItem('chroma-cart',JSON.stringify(s.cart));localStorage.setItem('chroma-wishlist',JSON.stringify(s.wishlist));});
+store.subscribe(()=>{if(apiConfigured)return;const s=store.getState();localStorage.setItem('chroma-cart',JSON.stringify(s.cart));localStorage.setItem('chroma-wishlist',JSON.stringify(s.wishlist));});

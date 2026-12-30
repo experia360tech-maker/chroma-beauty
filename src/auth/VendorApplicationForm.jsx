@@ -6,8 +6,10 @@ export default function VendorApplicationForm({onComplete}) {
   const {registerVendor}=useAuth();
   const [busy,setBusy]=useState(false),[error,setError]=useState(''),[submitted,setSubmitted]=useState(false);
   const submit=async event=>{
-    event.preventDefault();setBusy(true);setError('');
+    event.preventDefault();setError('');
     const values=Object.fromEntries(new FormData(event.currentTarget));
+    if(values.password!==values.password_confirmation){setError('Passwords must match.');return;}
+    setBusy(true);
     try{
       await registerVendor({first_name:values.first_name.trim(),last_name:values.last_name.trim(),email:values.email.trim().toLowerCase(),phone:values.phone.trim(),password:values.password,password_confirmation:values.password_confirmation,business_name:values.business_name.trim(),business_phone:values.business_phone.trim(),tax_number:values.tax_number.trim()||undefined,address_line:values.address_line.trim(),city:values.city.trim(),state:values.state.trim(),postal_code:values.postal_code.trim()});
       setSubmitted(true);onComplete?.();
